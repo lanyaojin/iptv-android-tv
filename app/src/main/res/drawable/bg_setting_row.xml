@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 设置行：默认半透明深色（可见背后视频），聚焦时高亮便于遥控器操作 -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_focused="true">
+        <shape android:shape="rectangle">
+            <solid android:color="@color/card_focus" />
+            <stroke
+                android:width="2dp"
+                android:color="@color/accent" />
+            <corners android:radius="10dp" />
+        </shape>
+    </item>
+    <item>
+        <shape android:shape="rectangle">
+            <solid android:color="@color/panel_translucent" />
+            <stroke
+                android:width="1dp"
+                android:color="#22FFFFFF" />
+            <corners android:radius="10dp" />
+        </shape>
+    </item>
+</selector>

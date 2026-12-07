@@ -10,6 +10,23 @@
         <item name="colorAccent">@color/accent</item>
     </style>
 
+    <!--
+      半透明设置页：windowIsTranslucent 使下面的 MainActivity 只 pause、不 stop，
+      因此播放器继续运行；布局本身再用 settings_scrim 做半透明遮罩，能透出视频。
+      半透明 Activity 不固定 screenOrientation（部分系统会对透明窗口抛异常）。
+    -->
+    <style name="Theme.IPTV.Translucent" parent="Theme.AppCompat.NoActionBar">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowContentOverlay">@null</item>
+        <item name="android:windowFullscreen">true</item>
+        <item name="android:backgroundDimEnabled">false</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:colorBackground">@android:color/transparent</item>
+        <item name="colorAccent">@color/accent</item>
+    </style>
+
     <style name="Dialog.IPTV" parent="Theme.AppCompat.Dialog.Alert">
         <item name="android:windowBackground">@drawable/bg_dialog</item>
         <item name="android:windowMinWidthMajor">40%</item>

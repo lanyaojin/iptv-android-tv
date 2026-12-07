@@ -62,7 +62,10 @@ public final class M3uParser {
             if (!awaitingUrl) {
                 // 没有 #EXTINF 的裸地址也当作频道，避免整份源丢失
                 if (isPlayable(line)) {
-                    channels.add(new Channel(channels.size() + 1, "频道 " + (channels.size() + 1), line, null, null, null));
+                    Channel.Line source = new Channel.Line(null, line, ChannelQuality.UNKNOWN);
+                    channels.add(new Channel(channels.size() + 1,
+                            "频道 " + (channels.size() + 1),
+                            java.util.Collections.singletonList(source), null, null, null));
                 }
                 continue;
             }
@@ -71,7 +74,11 @@ public final class M3uParser {
                 String name = (pendingName == null || pendingName.isEmpty())
                         ? "频道 " + (channels.size() + 1)
                         : pendingName;
-                channels.add(new Channel(channels.size() + 1, name, line, pendingGroup, pendingLogo, pendingTvgId));
+                Channel.Line source = new Channel.Line(pendingGroup, line,
+                        ChannelQuality.fromName(name));
+                channels.add(new Channel(channels.size() + 1, name,
+                        java.util.Collections.singletonList(source),
+                        pendingGroup, pendingLogo, pendingTvgId));
             }
 
             awaitingUrl = false;
@@ -110,10 +117,19 @@ public final class M3uParser {
      * 合并后重编号，保证 number 从 1 起连续。
      */
     private static List<Channel> mergeDuplicates(List<Channel> channels) {
+        // 先收集带清晰度后缀的基名。CCTV1 与 CCTV1HD 因而按 base:CCTV1 归并；
+        // 完全相同名称但没有质量后缀时，仍保留原来的 tvg-id 优先规则。
+        java.util.Set<String> qualityBases = new java.util.HashSet<>();
+        for (Channel c : channels) {
+            if (c.lineQuality(0) != ChannelQuality.UNKNOWN) {
+                qualityBases.add(ChannelQuality.normalizeBaseKey(c.name));
+            }
+        }
+
         List<Channel> merged = new ArrayList<>();
         java.util.LinkedHashMap<String, Integer> indexByKey = new java.util.LinkedHashMap<>();
         for (Channel c : channels) {
-            String key = mergeKey(c);
+            String key = mergeKey(c, qualityBases);
             Integer idx = indexByKey.get(key);
             if (idx == null) {
                 indexByKey.put(key, merged.size());
@@ -124,28 +140,64 @@ public final class M3uParser {
             List<Channel.Line> lines = new ArrayList<>(first.lines);
             // 首条 label 若为空（无分组），先规范为"线路1"，避免后续显示空 label
             if (lines.get(0).label == null || lines.get(0).label.isEmpty()) {
-                lines.set(0, new Channel.Line("线路1", lines.get(0).url));
+                Channel.Line old = lines.get(0);
+                lines.set(0, new Channel.Line("线路1", old.url, old.quality));
             }
             String label = (c.group == null || c.group.isEmpty())
                     ? "线路" + (lines.size() + 1) : c.group;
             if (labelTaken(lines, label) && !c.name.equals(first.name)) {
                 label = label + "（" + c.name + "）";
             }
-            lines.add(new Channel.Line(label, c.url));
-            merged.set(idx, new Channel(first.number, first.name, lines,
+            lines.add(new Channel.Line(label, c.url, c.lineQuality(0)));
+            String mergedName = mergedDisplayName(first, c);
+            merged.set(idx, new Channel(first.number, mergedName, lines,
                     first.group, first.logo, first.tvgId));
         }
-        // 合并后重编号，保证 number 从 1 起连续
+
+        // 同一频道出现 HD/4K 时，无后缀源按 SD 处理，供源选择器显示。
         List<Channel> out = new ArrayList<>(merged.size());
         for (int i = 0; i < merged.size(); i++) {
             Channel c = merged.get(i);
-            out.add(new Channel(i + 1, c.name, c.lines, c.group, c.logo, c.tvgId));
+            boolean hasExplicitQuality = false;
+            for (Channel.Line line : c.lines) {
+                if (line.quality != ChannelQuality.UNKNOWN) hasExplicitQuality = true;
+            }
+            if (hasExplicitQuality) {
+                List<Channel.Line> lines = new ArrayList<>(c.lines.size());
+                for (Channel.Line line : c.lines) {
+                    lines.add(line.quality == ChannelQuality.UNKNOWN
+                            ? new Channel.Line(line.label, line.url, ChannelQuality.SD)
+                            : line);
+                }
+                c = new Channel(i + 1, c.name, lines, c.group, c.logo, c.tvgId);
+            } else {
+                c = new Channel(i + 1, c.name, c.lines, c.group, c.logo, c.tvgId);
+            }
+            out.add(c);
         }
         return out;
     }
 
-    private static String mergeKey(Channel c) {
-        if (c.tvgId != null && !c.tvgId.isEmpty()) return "id:" + c.tvgId;
+    private static String mergedDisplayName(Channel first, Channel incoming) {
+        String firstBase = ChannelQuality.normalizeBaseKey(first.name);
+        String incomingBase = ChannelQuality.normalizeBaseKey(incoming.name);
+        if (!firstBase.equals(incomingBase)) return first.name;
+        boolean firstMarked = first.lineQuality(0) != ChannelQuality.UNKNOWN;
+        boolean incomingMarked = incoming.lineQuality(0) != ChannelQuality.UNKNOWN;
+        if (!firstMarked && !incomingMarked) return first.name;
+        String source = !firstMarked ? first.name : incoming.name;
+        return ChannelQuality.baseName(source);
+    }
+
+    /**
+     * 归并键：清晰度基名优先于 tvg-id。CCTV1 与 CCTV1HD 即使源站写了不同的 tvg-id
+     * 也必须归并；没有清晰度后缀时才按 tvg-id 归并，且必须同时校验基名，
+     * 防止源站把同一个 tvg-id 复用给两个不同频道时误合并。
+     */
+    private static String mergeKey(Channel c, java.util.Set<String> qualityBases) {
+        String base = ChannelQuality.normalizeBaseKey(c.name);
+        if (qualityBases.contains(base)) return "base:" + base;
+        if (c.tvgId != null && !c.tvgId.isEmpty()) return "id:" + c.tvgId + "|base:" + base;
         String name = c.name == null ? "" : c.name.replaceAll("\\s+", "").toLowerCase(java.util.Locale.ROOT);
         return "name:" + name;
     }

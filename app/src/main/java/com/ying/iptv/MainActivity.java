@@ -1,6 +1,8 @@
 package com.ying.iptv;
 
 import android.content.Intent;
+import android.content.SharedPreferences;
+import android.graphics.Color;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -22,17 +24,26 @@ import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
 import com.ying.iptv.data.Channel;
+import com.ying.iptv.data.ChannelQuality;
 import com.ying.iptv.data.Playlist;
 import com.ying.iptv.data.PlaylistRepository;
 import com.ying.iptv.data.Prefs;
 import com.ying.iptv.data.Source;
+import com.ying.iptv.nas.NasEntry;
+import com.ying.iptv.nas.SmbConfig;
+import com.ying.iptv.nas.SmbNasBrowser;
+import com.ying.iptv.nas.StrmParser;
 import com.ying.iptv.player.PlayerController;
+import com.ying.iptv.player.SeamlessSwitchController;
 import com.ying.iptv.ui.ChannelAdapter;
 import com.ying.iptv.ui.GroupAdapter;
+import com.ying.iptv.ui.VodAdapter;
 
 import java.text.SimpleDateFormat;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Date;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
@@ -56,6 +67,9 @@ public class MainActivity extends AppCompatActivity
     private Channel current;
     /** 当前频道正播的线路下标，默认 0（首条线路）。 */
     private int currentLine;
+    /** 已选中但尚未上屏的频道/线路；current 始终代表画面上正在播的频道。 */
+    private Channel pendingChannel;
+    private int pendingLine = -1;
     /** 自动换线路重试的起始线路下标，-1 表示不在自动换线中。 */
     private int lineFallbackStart = -1;
     /** 所有线路首轮都失败后，是否已用过「完整重连」兜底，避免无限循环。 */
@@ -71,7 +85,13 @@ public class MainActivity extends AppCompatActivity
     private boolean playFailed;
 
     private PlayerView playerView;
-    private PlayerController controller;
+    /** 无缝切台用的第二张视频层：平时藏在在播画面之下，首帧就绪后才切到前台。 */
+    private PlayerView playerViewNext;
+    private SeamlessSwitchController controller;
+    /** 只覆盖视频层的亮度补偿 View，位于所有 UI 之下。 */
+    private View brightnessOverlay;
+    /** SharedPreferences 只弱引用监听器，必须在这里保持强引用。 */
+    private SharedPreferences.OnSharedPreferenceChangeListener prefsListener;
 
     private LinearLayout status;
     private ProgressBar progress;
@@ -81,10 +101,35 @@ public class MainActivity extends AppCompatActivity
     private LinearLayout overlay;
     private LinearLayout infoBar;
     private LinearLayout switchBanner;
-    private TextView infoNumber, infoName, infoGroup, infoClock;
+    private TextView infoNumber, infoName, infoGroup, infoClock, btnSource;
     private TextView bannerNumber, bannerName;
     private TextView listTitle, listCount, btnSettings, numberInput;
     private RecyclerView channelList, groupList;
+    /** NAS 媒体库：入口按钮、面板、目录网格与状态文本。 */
+    private TextView btnVod, vodStatus, vodBack;
+    private View vodPanel, groupPanel;
+    private RecyclerView vodList;
+    private VodAdapter vodAdapter;
+    /** 当前频道列表浮层展示的是直播频道还是 NAS 媒体库。 */
+    private boolean vodMode;
+    /** SMB 配置与浏览器，进入 NAS 栏目时按当前配置重建。 */
+    private SmbConfig smbConfig;
+    private SmbNasBrowser nasBrowser;
+    /** 当前 browser 对应的配置；配置未变时复用会话，变了才重建。 */
+    private SmbConfig nasBrowserConfig;
+    /** 当前浏览的 NAS 相对目录，空串为根目录；目录栈用于「返回上级」。 */
+    private String nasPath = "";
+    private final Deque<String> nasStack = new ArrayDeque<>();
+    /** 正在播放的 NAS 影片 key（路径），null 表示当前是直播。 */
+    private String nasPlayingPath;
+    /** 播放进度保存定时器：每 5 秒与退出播放时写一次。 */
+    private final Runnable saveNasProgress = new Runnable() {
+        @Override
+        public void run() {
+            saveCurrentNasProgress();
+            handler.postDelayed(this, 5000L);
+        }
+    };
 
     private ChannelAdapter channelAdapter;
     private GroupAdapter groupAdapter;
@@ -111,6 +156,7 @@ public class MainActivity extends AppCompatActivity
 
     private final Runnable hideBanner = () -> switchBanner.setVisibility(View.GONE);
     private final Runnable hideInfo = () -> infoBar.setVisibility(View.GONE);
+    private final Runnable hideFailureHint = this::hideStatus;
     /** 稳定播放 8 秒后复位换线额度，之后再次断流才算新的故障回合。 */
     private final Runnable resetFailover = () -> {
         finalRetryUsed = false;
@@ -132,14 +178,35 @@ public class MainActivity extends AppCompatActivity
         bindViews();
         setupLists();
 
-        controller = new PlayerController(this, playerView);
+        controller = new SeamlessSwitchController(this, playerView, playerViewNext);
         controller.setListener(this);
+
+        // 画面设置：先恢复上次的值，再监听设置页的实时修改。
+        // 设置页是半透明悬浮 Activity，改值时视频仍在播放，需要立刻生效。
+        controller.setColorRangeMode(prefs.getColorRangeMode());
+        controller.setAudioGain(prefs.getAudioGain());
+        controller.setAspectMode(prefs.getAspectMode());
+        applyBrightness(prefs.getBrightness());
+        prefsListener = (sharedPreferences, key) -> {
+            if (Prefs.KEY_BRIGHTNESS.equals(key)) {
+                applyBrightness(prefs.getBrightness());
+            } else if (Prefs.KEY_COLOR_RANGE.equals(key)) {
+                controller.setColorRangeMode(prefs.getColorRangeMode());
+            } else if ("audio_gain".equals(key)) {
+                controller.setAudioGain(prefs.getAudioGain());
+            } else if ("aspect_mode".equals(key)) {
+                controller.setAspectMode(prefs.getAspectMode());
+            }
+        };
+        prefs.registerChangeListener(prefsListener);
 
         loadPlaylist(false);
     }
 
     private void bindViews() {
         playerView = findViewById(R.id.player_view);
+        playerViewNext = findViewById(R.id.player_view_next);
+        brightnessOverlay = findViewById(R.id.brightness_overlay);
         status = findViewById(R.id.status);
         progress = findViewById(R.id.progress);
         statusText = findViewById(R.id.status_text);
@@ -152,6 +219,7 @@ public class MainActivity extends AppCompatActivity
         infoName = findViewById(R.id.info_name);
         infoGroup = findViewById(R.id.info_group);
         infoClock = findViewById(R.id.info_clock);
+        btnSource = findViewById(R.id.btn_source);
         bannerNumber = findViewById(R.id.banner_number);
         bannerName = findViewById(R.id.banner_name);
         listTitle = findViewById(R.id.list_title);
@@ -160,9 +228,23 @@ public class MainActivity extends AppCompatActivity
         numberInput = findViewById(R.id.number_input);
         channelList = findViewById(R.id.channel_list);
         groupList = findViewById(R.id.group_list);
+        btnVod = findViewById(R.id.btn_vod);
+        vodPanel = findViewById(R.id.vod_panel);
+        vodList = findViewById(R.id.vod_list);
+        vodStatus = findViewById(R.id.vod_status);
+        vodBack = findViewById(R.id.vod_back);
+        groupPanel = findViewById(R.id.group_panel);
 
         emptyAction.setOnClickListener(v -> openSettings());
         btnSettings.setOnClickListener(v -> openSettings());
+        btnVod.setOnClickListener(v -> showVodPanel());
+        vodBack.setOnClickListener(v -> {
+            if (!nasStack.isEmpty()) navigateUp();
+            else showLivePanel();
+        });
+        btnSource.setOnClickListener(v -> {
+            if (current != null) showLinePicker(current);
+        });
     }
 
     private void setupLists() {
@@ -179,6 +261,14 @@ public class MainActivity extends AppCompatActivity
         channelList.setNextFocusLeftId(R.id.group_list);
         btnSettings.setNextFocusDownId(R.id.channel_list);
         btnSettings.setNextFocusLeftId(R.id.channel_list);
+
+        // NAS 媒体库网格：文件夹进入下一级，影片/STRM 打开播放详情。
+        vodAdapter = new VodAdapter(this::onNasEntryClick);
+        vodAdapter.setResumeLookup(entry -> prefs.getNasPosition(nasKey(entry)));
+        GridLayoutManager vodGrid = new GridLayoutManager(this, 4);
+        vodList.setLayoutManager(vodGrid);
+        vodList.setAdapter(vodAdapter);
+        vodList.setItemAnimator(null);
     }
 
     // ---------------- 直播源加载 ----------------
@@ -217,9 +307,8 @@ public class MainActivity extends AppCompatActivity
                     target = playlist.channels.get(0);
                 }
                 if (target != null) {
-                    // 恢复上次播放的线路（按上次保存的线路地址定位，找不到则用首条线路）
-                    int line = target.lineIndexOfUrl(prefs.getLastUrl());
-                    currentLine = line >= 0 ? line : 0;
+                    // 先按用户记忆的清晰度选源；同档时再恢复该频道上次稳定线路。
+                    currentLine = preferredLineFor(target);
                     play(target, current != null);
                 }
             }
@@ -255,16 +344,17 @@ public class MainActivity extends AppCompatActivity
 
     private void play(Channel channel, boolean showBanner) {
         if (channel == null) return;
-        current = channel;
-        if (currentLine < 0 || currentLine >= channel.lineCount()) currentLine = 0;
+        // M1：current 只代表实际在播频道。切台先记到 pending，首帧提交成功（onReady）
+        // 后才提升为 current；失败/超时时旧台继续播，重试/换线也不会打到错误对象上。
+        pendingChannel = channel;
+        if (currentLine < 0 || currentLine >= channel.lineCount()) currentLine = channel.bestLineIndex();
+        pendingLine = currentLine;
         resetFailoverState();
         // 多线路频道：首轮失败直接换线；一圈试完后由 onFailed 关掉此标志做完整重试。
         controller.setFastFailover(channel.hasMultipleLines());
         String url = channel.lineUrl(currentLine);
-        prefs.setLastUrl(url);
         controller.play(url);
-        updateInfo(channel);
-        channelAdapter.setSelected(channel.number);
+        // updateInfo / 列表选中 / lastUrl 都推迟到提交时执行，避免失败切换污染状态。
         setStatus(getString(R.string.loading_channel, channel.name), true);
         if (showBanner && overlay.getVisibility() != View.VISIBLE) showSwitchBanner(channel);
     }
@@ -274,6 +364,9 @@ public class MainActivity extends AppCompatActivity
         if (current == null) return;
         if (line < 0 || line >= current.lineCount()) return;
         currentLine = line;
+        // 同一频道的换线：pendingChannel 就是 current，失败仍按在播台走换线链。
+        pendingChannel = current;
+        pendingLine = line;
         playFailed = false;
         handler.removeCallbacks(resetFailover);
         if (!automatic) {
@@ -281,7 +374,6 @@ public class MainActivity extends AppCompatActivity
             controller.setFastFailover(current.hasMultipleLines());
         }
         String url = current.lineUrl(line);
-        prefs.setLastUrl(url);
         controller.play(url);
         updateInfo(current);
         channelAdapter.setSelected(current.number);
@@ -289,8 +381,9 @@ public class MainActivity extends AppCompatActivity
             setStatus(getString(R.string.switching_line, line + 1, current.lineCount()), true);
             switchBanner.setVisibility(View.GONE);
         } else {
-            setStatus(getString(R.string.loading_channel, current.name), true);
-            showSwitchBanner(current);
+            setStatus(getString(R.string.switching_line, line + 1, current.lineCount()), true);
+            // 左键/源选择框切源：横幅明确写出切到哪个源，不依赖 INFO 键的信息栏。
+            showSourceSwitchBanner(current, line);
         }
     }
 
@@ -303,11 +396,21 @@ public class MainActivity extends AppCompatActivity
         handler.removeCallbacks(resetFailover);
     }
 
-    /** 该频道上次稳定播放的线路：优先本次运行记录，其次持久化偏好。 */
+    /** 先按全局记忆的清晰度选档，再在同档线路里恢复该频道上次稳定源。 */
     private int preferredLineFor(Channel channel) {
+        int selected = channel.lineForQuality(prefs.getPreferredQuality());
+        ChannelQuality selectedQuality = channel.lineQuality(selected);
         Integer session = stableLines.get(channel.key());
-        int line = session != null ? session : prefs.getPreferredLine(channel.key());
-        return (line >= 0 && line < channel.lineCount()) ? line : 0;
+        if (session != null && session >= 0 && session < channel.lineCount()
+                && channel.lineQuality(session) == selectedQuality) {
+            return session;
+        }
+        int saved = prefs.getPreferredLine(channel.key());
+        if (saved >= 0 && saved < channel.lineCount()
+                && channel.lineQuality(saved) == selectedQuality) {
+            return saved;
+        }
+        return selected;
     }
 
     private void switchChannel(int delta) {
@@ -323,9 +426,22 @@ public class MainActivity extends AppCompatActivity
 
     @Override
     public void onReady() {
+        // 只有新台首帧真正提交成功，才把选中的频道/线路变成"当前在播"。
+        if (pendingChannel != null) {
+            current = pendingChannel;
+            currentLine = pendingLine >= 0 && pendingLine < current.lineCount()
+                    ? pendingLine : current.bestLineIndex();
+            pendingChannel = null;
+            pendingLine = -1;
+            prefs.setLastUrl(current.lineUrl(currentLine));
+            updateInfo(current);
+            channelAdapter.setSelected(current.number);
+        }
+        handler.removeCallbacks(hideFailureHint);
         playFailed = false;
         lineFallbackStart = -1;
-        if (current != null) {
+        // NAS 影片不走直播换线记忆；只清状态，进度由定时器记录。
+        if (nasPlayingPath == null && current != null) {
             // 记住该频道这次稳定播放的线路，下次换回它时直接使用。
             stableLines.put(current.key(), currentLine);
             prefs.setPreferredLine(current.key(), currentLine);
@@ -350,6 +466,15 @@ public class MainActivity extends AppCompatActivity
     @Override
     public void onFailed(String message) {
         handler.removeCallbacks(resetFailover);
+        // 在播台失败：尚未提交的切换已作废，避免旧请求稍后又把别的频道切上来。
+        pendingChannel = null;
+        pendingLine = -1;
+        if (nasPlayingPath != null) {
+            // 本地影片失败时明确提示，不假装能播，也不触发直播换线。
+            toast(getString(R.string.vod_play_failed, message));
+            setStatus(getString(R.string.vod_play_failed, message), false);
+            return;
+        }
         // 多线路频道：首轮错误直接换下一条线路，跳过 3 次空等重连；
         // 一圈线路都试过后，再用完整重连链兜底一次，最后才提示失败。
         if (current != null && current.hasMultipleLines() && !finalRetryUsed) {
@@ -386,7 +511,48 @@ public class MainActivity extends AppCompatActivity
         setStatus(getString(R.string.play_failed, message), false);
     }
 
+    @Override
+    public void onPendingFailed(String message) {
+        // 待切台失败但旧台仍在正常播：不能走换线/重试，也不能置 playFailed，
+        // 否则会出现"画面正常却提示播放失败、按 OK 反而重启旧台"。
+        if (current != null && pendingChannel != null && pendingChannel != current) {
+            pendingChannel = null;
+            pendingLine = -1;
+            playFailed = false;
+            handler.removeCallbacks(resetFailover);
+            setStatus(message, false);
+            handler.removeCallbacks(hideFailureHint);
+            handler.postDelayed(hideFailureHint, 3000L);
+            return;
+        }
+        // 同频道换线失败（或 NAS 影片失败）仍按在播台失败处理。
+        pendingChannel = null;
+        pendingLine = -1;
+        onFailed(message);
+    }
+
     // ---------------- 界面状态 ----------------
+
+    /**
+     * 视频输出层的亮度补偿：-20..+20。正数叠加半透明白（提亮），负数叠加半透明黑（压暗）。
+     * 该 View 只在视频层之上、所有 UI 之下，因此状态条、分类列表不受影响。
+     * 这是显示层的加法亮度补偿，不改动解码与色彩范围；范围本身由设置里的
+     * 「色彩范围」项处理，两者可叠加使用。
+     */
+    private void applyBrightness(int value) {
+        if (brightnessOverlay == null) return;
+        int v = Math.max(-20, Math.min(20, value));
+        if (v == 0) {
+            brightnessOverlay.setVisibility(View.GONE);
+            return;
+        }
+        brightnessOverlay.setVisibility(View.VISIBLE);
+        // ±20 对应最多 20% 的叠加，避免明显冲淡对比度。
+        int alpha = Math.round(255f * (Math.abs(v) / 20f) * 0.20f);
+        brightnessOverlay.setBackgroundColor(v > 0
+                ? Color.argb(alpha, 255, 255, 255)
+                : Color.argb(alpha, 0, 0, 0));
+    }
 
     private void setStatus(String text, boolean spinning) {
         statusText.setText(text);
@@ -404,22 +570,35 @@ public class MainActivity extends AppCompatActivity
         String group = (channel.group == null || channel.group.isEmpty())
                 ? getString(R.string.ungrouped) : channel.group;
         if (channel.hasMultipleLines()) {
-            String label = channel.lineLabel(currentLine);
+            String label = channel.lineDisplayLabel(currentLine);
             if (label != null) group = group + " · " + label;
         }
         Source source = prefs.currentSource();
         infoGroup.setText(source != null ? group + " · " + source.displayName() : group);
         infoClock.setText(new SimpleDateFormat("HH:mm", Locale.getDefault()).format(new Date()));
+        btnSource.setVisibility(channel.hasMultipleLines() ? View.VISIBLE : View.GONE);
     }
 
     private void showSwitchBanner(Channel channel) {
         bannerNumber.setText(channel.displayNumber());
         String name = channel.name;
         if (channel.hasMultipleLines()) {
-            String label = channel.lineLabel(currentLine);
+            String label = channel.lineDisplayLabel(currentLine);
             if (label != null) name = name + " · " + label;
         }
         bannerName.setText(name);
+        switchBanner.setVisibility(View.VISIBLE);
+        handler.removeCallbacks(hideBanner);
+        handler.postDelayed(hideBanner, 2600);
+    }
+
+    /** 左键循环切源的显式提示：横幅写出频道名、源序号和源名称。 */
+    private void showSourceSwitchBanner(Channel channel, int line) {
+        bannerNumber.setText(channel.displayNumber());
+        String label = channel.lineDisplayLabel(line);
+        bannerName.setText(getString(R.string.source_switch_banner,
+                channel.name, line + 1, channel.lineCount(),
+                label == null ? getString(R.string.action_source) : label));
         switchBanner.setVisibility(View.VISIBLE);
         handler.removeCallbacks(hideBanner);
         handler.postDelayed(hideBanner, 2600);
@@ -444,15 +623,262 @@ public class MainActivity extends AppCompatActivity
         overlay.setVisibility(View.VISIBLE);
         infoBar.setVisibility(View.GONE);
         switchBanner.setVisibility(View.GONE);
-        refreshGroups();
-        refreshChannelList();
-        focusCurrentChannel();
+        // 上次停留在点播栏目时，重新打开列表先回到直播频道，避免两种状态叠加。
+        if (vodMode) showLivePanel();
+        else {
+            refreshGroups();
+            refreshChannelList();
+            focusCurrentChannel();
+        }
     }
 
     private void hideOverlay() {
         overlay.setVisibility(View.GONE);
         channelList.clearFocus();
         groupList.clearFocus();
+    }
+
+    /** 切到 NAS 媒体库。播放器保持运行，直播节目继续在背景播放。 */
+    private void showVodPanel() {
+        if (vodMode) return;
+        vodMode = true;
+        groupPanel.setVisibility(View.GONE);
+        channelList.setVisibility(View.GONE);
+        vodPanel.setVisibility(View.VISIBLE);
+        listTitle.setText(getString(R.string.vod_section_title));
+        // 焦点不能落在已隐藏的频道网格上，标题栏下移指向点播网格。
+        btnSettings.setNextFocusDownId(R.id.vod_list);
+        btnVod.setNextFocusDownId(R.id.vod_list);
+        loadNasConfig();
+        focusFirstVodItem();
+    }
+
+    /** 从 NAS 栏目回到直播频道列表（返回键或「返回直播频道列表」按钮）。 */
+    private void showLivePanel() {
+        if (!vodMode) return;
+        vodMode = false;
+        closeNasBrowser(); // 离开 NAS 栏目即释放会话，下次进入按当前配置重建/复用
+        vodPanel.setVisibility(View.GONE);
+        groupPanel.setVisibility(View.VISIBLE);
+        channelList.setVisibility(View.VISIBLE);
+        btnSettings.setNextFocusDownId(R.id.channel_list);
+        btnVod.setNextFocusDownId(R.id.channel_list);
+        refreshGroups();
+        refreshChannelList();
+        focusCurrentChannel();
+    }
+
+    // ---------------- NAS 媒体库 ----------------
+
+    /** 每次进入栏目都重新读配置；配置没变就复用已有会话，变了才关掉旧的重建。 */
+    private void loadNasConfig() {
+        SmbConfig loaded = SmbConfig.load(this);
+        smbConfig = loaded;
+        nasPath = "";
+        nasStack.clear();
+        if (nasBrowser != null && !sameSmbConfig(nasBrowserConfig, loaded)) closeNasBrowser();
+        controller.setSmbConfig(loaded);
+        if (!loaded.isComplete()) {
+            closeNasBrowser();
+            vodAdapter.setBrowser(null);
+            vodAdapter.setData(null);
+            vodStatus.setText(getString(R.string.vod_not_configured));
+            listCount.setText(getString(R.string.vod_item_count, 0));
+            return;
+        }
+        if (nasBrowser == null) {
+            try {
+                nasBrowser = new SmbNasBrowser(loaded);
+                nasBrowserConfig = loaded;
+            } catch (Exception e) {
+                vodAdapter.setBrowser(null);
+                vodAdapter.setData(null);
+                vodStatus.setText(getString(R.string.vod_smb_failed, friendlyNasError(e)));
+                return;
+            }
+        }
+        vodAdapter.setBrowser(nasBrowser);
+        vodAdapter.setData(null);
+        vodStatus.setText(getString(R.string.vod_status_prefix) + loaded.displayPath());
+        browseNas("");
+    }
+
+    /** 关闭 NAS 会话，避免每次进栏目/每次播放都在 NAS 端堆积连接。 */
+    private void closeNasBrowser() {
+        if (nasBrowser == null) return;
+        try {
+            nasBrowser.close();
+        } catch (Exception ignored) {
+        }
+        nasBrowser = null;
+        nasBrowserConfig = null;
+        if (vodAdapter != null) vodAdapter.setBrowser(null);
+    }
+
+    private static boolean sameSmbConfig(SmbConfig a, SmbConfig b) {
+        if (a == b) return true;
+        if (a == null || b == null) return false;
+        return a.host.equals(b.host) && a.share.equals(b.share) && a.path.equals(b.path)
+                && a.user.equals(b.user) && a.pass.equals(b.pass) && a.domain.equals(b.domain);
+    }
+
+    /** 进入子目录：把当前目录压栈，读新目录内容。 */
+    private void browseNas(String path) {
+        final SmbNasBrowser browser = nasBrowser;
+        if (browser == null) return;
+        String target = SmbConfig.normalizePath(path);
+        vodStatus.setText(getString(R.string.vod_loading));
+        new Thread(() -> {
+            try {
+                final List<NasEntry> entries = browser.list(target);
+                runOnUiThread(() -> {
+                    nasPath = target;
+                    vodAdapter.setData(entries);
+                    vodAdapter.setResumeLookup(e -> prefs.getNasPosition(nasKey(e)));
+                    listCount.setText(getString(R.string.vod_item_count, entries.size()));
+                    vodStatus.setText(getString(R.string.vod_status_prefix)
+                            + smbConfig.displayPath() + "/" + target);
+                    vodBack.setText(nasStack.isEmpty()
+                            ? R.string.vod_back_hint : R.string.vod_back_parent);
+                    if (entries.isEmpty()) toast(getString(R.string.vod_empty_dir));
+                    focusFirstVodItem();
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    vodStatus.setText(getString(R.string.vod_smb_failed, friendlyNasError(e)));
+                    focusFirstVodItem();
+                });
+            }
+        }, "nas-browse").start();
+    }
+
+    private void navigateUp() {
+        String parent = nasStack.pop();
+        browseNas(parent);
+    }
+
+    private void onNasEntryClick(NasEntry entry) {
+        if (entry == null) return;
+        if (entry.isDir()) {
+            nasStack.push(nasPath);
+            browseNas(entry.path);
+            return;
+        }
+        showNasDetail(entry);
+    }
+
+    /** 影片详情：明确显示来源、大小、续播位置，再决定是否播放。 */
+    private void showNasDetail(NasEntry entry) {
+        if (nasBrowser == null || smbConfig == null) {
+            toast(getString(R.string.vod_not_configured));
+            return;
+        }
+        long resume = prefs.getNasPosition(nasKey(entry));
+        String source = entry.type == NasEntry.TYPE_STRM
+                ? "STRM · " + smbConfig.toFileUrl(entry.path)
+                : smbConfig.toFileUrl(entry.path);
+        String size = entry.sizeBytes > 0L
+                ? String.format(Locale.getDefault(), "%.2f GB",
+                        entry.sizeBytes / (1024.0 * 1024.0 * 1024.0))
+                : getString(R.string.vod_unknown_size);
+        String resumeText = resume > 0L
+                ? getString(R.string.vod_resume_at, (int) (resume / 60000L),
+                        (int) ((resume / 1000L) % 60L))
+                : getString(R.string.vod_no_resume);
+        String detail = getString(R.string.vod_detail, entry.title, source, size, resumeText);
+
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.vod_play_title)
+                .setMessage(detail)
+                .setPositiveButton(R.string.vod_play, (d, w) -> playNasEntry(entry, false))
+                .setNeutralButton(R.string.vod_play_from_start, (d, w) -> playNasEntry(entry, true))
+                .setNegativeButton(R.string.vod_cancel, null)
+                .show();
+    }
+
+    /** 发起播放：STRM 先解析 URL；视频文件用 smb:// 交给 SmbDataSource。 */
+    private void playNasEntry(NasEntry entry, boolean fromStart) {
+        String key = nasKey(entry);
+        long start = fromStart ? 0L : prefs.getNasPosition(key);
+        final SmbNasBrowser browser = nasBrowser;
+        if (browser == null) {
+            toast(getString(R.string.vod_not_configured));
+            return;
+        }
+        if (entry.type == NasEntry.TYPE_STRM) {
+            new Thread(() -> {
+                try {
+                    String text = browser.readText(entry.path);
+                    String url = StrmParser.parseUrl(text);
+                    if (url == null) {
+                        runOnUiThread(() -> toast(getString(R.string.vod_strm_empty)));
+                        return;
+                    }
+                    runOnUiThread(() -> startNasPlayback(entry, url, start));
+                } catch (Exception e) {
+                    runOnUiThread(() -> toast(getString(R.string.vod_strm_failed,
+                            friendlyNasError(e))));
+                }
+            }, "nas-strm").start();
+            return;
+        }
+        startNasPlayback(entry, smbConfig.toFileUrl(entry.path), start);
+    }
+
+    private void startNasPlayback(NasEntry entry, String url, long start) {
+        saveCurrentNasProgress();
+        // 直播频道的待切状态作废： NAS 首帧提交后不应把尚未上屏的频道提升为 current。
+        pendingChannel = null;
+        pendingLine = -1;
+        nasPlayingPath = nasKey(entry);
+        setStatus(getString(R.string.loading_channel, entry.title), true);
+        try {
+            controller.play(url, start);
+            handler.removeCallbacks(saveNasProgress);
+            handler.post(saveNasProgress);
+            hideOverlay();
+        } catch (Exception e) {
+            nasPlayingPath = null;
+            toast(getString(R.string.vod_play_failed, friendlyNasError(e)));
+        }
+    }
+
+    /** 保存当前 NAS 影片的播放进度；播放结束或切换时自动清掉记录。 */
+    private void saveCurrentNasProgress() {
+        if (nasPlayingPath == null) return;
+        long position = controller.currentPosition();
+        long duration = controller.duration();
+        // 播完（>95%）或时长未知且位置为 0 时清除记录。
+        if (duration > 0L && position >= duration * 95L / 100L) position = 0L;
+        prefs.setNasPosition(nasPlayingPath, position);
+    }
+
+    private void stopNasPlayback() {
+        handler.removeCallbacks(saveNasProgress);
+        if (nasPlayingPath == null) return;
+        // 先写进度再停播，避免退出时来不及保存。
+        prefs.setNasPosition(nasPlayingPath, controller.currentPosition());
+        nasPlayingPath = null;
+    }
+
+    private String nasKey(NasEntry entry) {
+        return smbConfig == null || entry == null
+                ? "" : smbConfig.displayPath() + "/" + entry.path;
+    }
+
+    private static String friendlyNasError(Throwable e) {
+        if (e == null) return "未知错误";
+        String message = e.getMessage();
+        if (message == null || message.isEmpty()) return e.getClass().getSimpleName();
+        return message.length() > 160 ? message.substring(0, 160) : message;
+    }
+
+    private void focusFirstVodItem() {
+        vodList.post(() -> {
+            RecyclerView.ViewHolder holder = vodList.findViewHolderForAdapterPosition(0);
+            if (holder != null) holder.itemView.requestFocus();
+            else vodBack.requestFocus();
+        });
     }
 
     private void focusCurrentChannel() {
@@ -490,6 +916,10 @@ public class MainActivity extends AppCompatActivity
         if (playlist == null) return;
         List<Channel> channels = channelsForGroup(selectedGroup);
         channelAdapter.setData(channels, current == null ? -1 : current.number, prefs.getFavorites());
+        groupAdapter.setSelected(selectedGroup);
+        // 点播面板占用标题/计数时，源刷新回调也不要覆盖栏目状态；
+        // 切回直播时 showLivePanel() 会再刷新一次并恢复正常标题。
+        if (vodMode) return;
 
         String title;
         if (selectedGroup == null) title = getString(R.string.all_channels);
@@ -498,7 +928,6 @@ public class MainActivity extends AppCompatActivity
         else title = selectedGroup;
         listTitle.setText(title);
         listCount.setText(getString(R.string.channel_count, channels.size()));
-        groupAdapter.setSelected(selectedGroup);
     }
 
     private List<Channel> channelsForGroup(String group) {
@@ -539,14 +968,16 @@ public class MainActivity extends AppCompatActivity
         hideOverlay();
     }
 
-    /** 多线路频道：弹出线路列表供选择（标题为频道名）。 */
+    /** 多线路频道：弹出源列表供选择（标题为频道名），记住用户选的清晰度。 */
     private void showLinePicker(Channel channel) {
         CharSequence[] labels = new CharSequence[channel.lineCount()];
-        for (int i = 0; i < labels.length; i++) labels[i] = channel.lineLabel(i);
+        for (int i = 0; i < labels.length; i++) labels[i] = channel.lineDisplayLabel(i);
         new AlertDialog.Builder(this)
-                .setTitle(channel.name)
+                .setTitle(channel.name + " · 选择源")
                 .setItems(labels, (dialog, which) -> {
                     currentLine = which;
+                    ChannelQuality quality = channel.lineQuality(which);
+                    if (quality != ChannelQuality.UNKNOWN) prefs.setPreferredQuality(quality);
                     play(channel, false);
                     hideOverlay();
                 })
@@ -583,7 +1014,11 @@ public class MainActivity extends AppCompatActivity
 
             if (code == KeyEvent.KEYCODE_BACK) {
                 if (overlayShown) {
-                    hideOverlay();
+                    // NAS 栏目内先逐级返回目录，回到根目录后再返回直播列表。
+                    if (vodMode) {
+                        if (!nasStack.isEmpty()) navigateUp();
+                        else showLivePanel();
+                    } else hideOverlay();
                     return true;
                 }
                 if (infoBar.getVisibility() == View.VISIBLE) {
@@ -675,6 +1110,12 @@ public class MainActivity extends AppCompatActivity
                     break;
             }
 
+            if (!overlayShown && code == KeyEvent.KEYCODE_0
+                    && current != null && current.hasMultipleLines()) {
+                showLinePicker(current);
+                return true;
+            }
+
             if (!overlayShown && code >= KeyEvent.KEYCODE_0 && code <= KeyEvent.KEYCODE_9) {
                 onDigit(code - KeyEvent.KEYCODE_0);
                 return true;
@@ -696,19 +1137,25 @@ public class MainActivity extends AppCompatActivity
     // ---------------- 生命周期 ----------------
 
     private void openSettings() {
+        // SettingsActivity 使用半透明主题：下面的 MainActivity 只会 pause、不会 stop，
+        // 因此播放器不会在这里被停掉，节目继续播放且能透过设置层看到。
         startActivity(new Intent(this, SettingsActivity.class));
     }
 
     @Override
     protected void onStart() {
         super.onStart();
-        if (current != null && playlist != null) play(current, false);
+        // M2：恢复播放只走 onResume() 一条路径。原来这里先 play() 发起切台，
+        // 紧接着 onResume() 的 resume()/cancelPending() 会把它取消，白白准备一次。
     }
 
     @Override
     protected void onStop() {
+        saveCurrentNasProgress();
         super.onStop();
-        if (!isFinishing()) controller.stop();
+        // 半透明设置页在前台时（少数 ROM 也会回调 onStop）不要停播放；
+        // 按 HOME 整体退到后台时 SettingsActivity 也不可见，仍照常停播省流量。
+        if (!isFinishing() && !SettingsActivity.isVisible()) controller.stop();
     }
 
     @Override
@@ -732,7 +1179,8 @@ public class MainActivity extends AppCompatActivity
             refreshGroups();
             refreshChannelList();
             // onStop() 会 stop() 播放器；从后台返回时恢复播放，避免停在黑屏。
-            if (controller.isIdle() && current != null) {
+            // NAS 影片在后台被停掉后不自动恢复直播频道，避免两种内容串台。
+            if (controller.isIdle() && current != null && nasPlayingPath == null) {
                 playFailed = false;
                 setStatus(getString(R.string.loading_channel, current.name), true);
                 controller.resume();
@@ -748,7 +1196,12 @@ public class MainActivity extends AppCompatActivity
 
     @Override
     protected void onDestroy() {
+        closeNasBrowser();
+        stopNasPlayback();
         handler.removeCallbacksAndMessages(null);
+        if (prefs != null && prefsListener != null) {
+            prefs.unregisterChangeListener(prefsListener);
+        }
         if (controller != null) controller.release();
         super.onDestroy();
     }

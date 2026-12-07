@@ -2,7 +2,7 @@
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@color/bg"
+    android:background="@color/settings_scrim"
     android:fillViewport="true">
 
     <LinearLayout
@@ -79,6 +79,89 @@
 
             <TextView
                 android:id="@+id/value_remember"
+                style="@style/SettingValue" />
+        </LinearLayout>
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:layout_marginBottom="8dp"
+            android:text="@string/settings_picture"
+            android:textColor="@color/accent"
+            android:textSize="15sp" />
+
+        <LinearLayout
+            android:id="@+id/row_brightness"
+            style="@style/SettingRow">
+
+            <TextView
+                style="@style/SettingTitle"
+                android:text="@string/settings_brightness" />
+
+            <TextView
+                android:id="@+id/value_brightness"
+                style="@style/SettingValue" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/row_color_range"
+            style="@style/SettingRow">
+
+            <TextView
+                style="@style/SettingTitle"
+                android:text="@string/settings_color_range" />
+
+            <TextView
+                android:id="@+id/value_color_range"
+                style="@style/SettingValue" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/row_audio_gain"
+            style="@style/SettingRow">
+
+            <TextView
+                style="@style/SettingTitle"
+                android:text="@string/settings_audio_gain" />
+
+            <TextView
+                android:id="@+id/value_audio_gain"
+                style="@style/SettingValue" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/row_aspect_mode"
+            style="@style/SettingRow">
+
+            <TextView
+                style="@style/SettingTitle"
+                android:text="@string/settings_aspect_mode" />
+
+            <TextView
+                android:id="@+id/value_aspect_mode"
+                style="@style/SettingValue" />
+        </LinearLayout>
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:layout_marginBottom="8dp"
+            android:text="@string/settings_nas"
+            android:textColor="@color/accent"
+            android:textSize="15sp" />
+
+        <LinearLayout
+            android:id="@+id/row_nas_config"
+            style="@style/SettingRow">
+
+            <TextView
+                style="@style/SettingTitle"
+                android:text="@string/settings_nas_config" />
+
+            <TextView
+                android:id="@+id/value_nas_config"
                 style="@style/SettingValue" />
         </LinearLayout>
 

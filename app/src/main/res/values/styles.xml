@@ -4,7 +4,8 @@
         <item name="android:layout_width">match_parent</item>
         <item name="android:layout_height">64dp</item>
         <item name="android:layout_marginBottom">8dp</item>
-        <item name="android:background">@drawable/bg_group_item</item>
+        <!-- 半透明设置页：设置行默认也是半透明深色，聚焦才高亮，保证背后的视频可见 -->
+        <item name="android:background">@drawable/bg_setting_row</item>
         <item name="android:clickable">true</item>
         <item name="android:focusable">true</item>
         <item name="android:gravity">center_vertical</item>

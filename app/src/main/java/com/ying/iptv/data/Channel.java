@@ -7,14 +7,28 @@ import java.util.List;
 /** 单个直播频道；同一频道可有多条线路（多源合并后）。 */
 public class Channel {
 
-    /** 一条播放线路：来源分组名 + 播放地址。 */
+    /** 一条播放线路：来源分组名 + 播放地址 + 清晰度。 */
     public static final class Line {
         public final String label;
         public final String url;
+        public final ChannelQuality quality;
 
         public Line(String label, String url) {
+            this(label, url, ChannelQuality.UNKNOWN);
+        }
+
+        public Line(String label, String url, ChannelQuality quality) {
             this.label = label;
             this.url = url;
+            this.quality = quality == null ? ChannelQuality.UNKNOWN : quality;
+        }
+
+        public String displayLabel() {
+            String qualityLabel = quality == ChannelQuality.UNKNOWN ? "默认" : quality.label;
+            if (label == null || label.isEmpty() || label.matches("线路\\d+")) {
+                return qualityLabel;
+            }
+            return qualityLabel + " · " + label;
         }
     }
 
@@ -61,9 +75,43 @@ public class Channel {
         return lines.get(index).label;
     }
 
+    public String lineDisplayLabel(int index) {
+        if (index < 0 || index >= lines.size()) return null;
+        String label = lines.get(index).displayLabel();
+        for (int i = 0; i < lines.size(); i++) {
+            if (i != index && label.equals(lines.get(i).displayLabel())) {
+                return label + "（源" + (index + 1) + "）";
+            }
+        }
+        return label;
+    }
+
+    public ChannelQuality lineQuality(int index) {
+        if (index < 0 || index >= lines.size()) return ChannelQuality.UNKNOWN;
+        return lines.get(index).quality;
+    }
+
     public String lineUrl(int index) {
         if (index < 0 || index >= lines.size()) return null;
         return lines.get(index).url;
+    }
+
+    /** 最高清晰度线路；同清晰度保持源站顺序。 */
+    public int bestLineIndex() {
+        int best = 0;
+        for (int i = 1; i < lines.size(); i++) {
+            if (lines.get(i).quality.rank > lines.get(best).quality.rank) best = i;
+        }
+        return best;
+    }
+
+    /** 优先精确匹配用户记忆的清晰度；没有该档时回退到最高可用档。 */
+    public int lineForQuality(ChannelQuality preferred) {
+        if (preferred == null || preferred == ChannelQuality.UNKNOWN) return bestLineIndex();
+        for (int i = 0; i < lines.size(); i++) {
+            if (lines.get(i).quality == preferred) return i;
+        }
+        return bestLineIndex();
     }
 
     /** 返回该地址在线路中的下标，找不到返回 -1。 */

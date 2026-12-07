@@ -1,5 +1,6 @@
 package com.ying.iptv.player;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
@@ -40,6 +41,15 @@ public class PlayerControllerTest {
         assertFalse(looks("http://cdn/clip.ts"));        // 明确的文件流
         assertFalse(looks("http://cdn/movie.mp4"));
         assertFalse(looks((String) null));
+    }
+
+    @Test
+    public void loadControlKeepsFastStartAndAllowsSmootherRecovery() {
+        // 起播门槛不变，换台速度不回退；再缓冲门槛更大，播放中抖动有更多余量。
+        assertEquals(500, PlayerController.BUFFER_FOR_PLAYBACK_MS);
+        assertEquals(2000, PlayerController.BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS);
+        assertTrue(PlayerController.BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS
+                > PlayerController.BUFFER_FOR_PLAYBACK_MS);
     }
 
     @Test

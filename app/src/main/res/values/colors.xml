@@ -11,4 +11,8 @@
     <color name="text_dim">#FF6B7787</color>
     <color name="divider">#FF2A3341</color>
     <color name="badge">#FF0F1620</color>
+    <!-- 半透明界面：频道分类遮罩 / 设置页遮罩 / 可读面板 -->
+    <color name="overlay_scrim">#85070A0E</color>
+    <color name="settings_scrim">#80070A0E</color>
+    <color name="panel_translucent">#CC171D26</color>
 </resources>

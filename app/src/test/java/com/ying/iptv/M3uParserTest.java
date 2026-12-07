@@ -190,15 +190,16 @@ public class M3uParserTest {
 
     @Test
     public void disambiguatesSameGroupLabelWithChannelName() {
-        String text = "#EXTINF:-1 tvg-id=\"CCTV16奥林匹克\" group-title=\"央视频\",CCTV16奥林匹克\nhttp://h/16\n"
-                + "#EXTINF:-1 tvg-id=\"CCTV16奥林匹克\" group-title=\"央视频\",CCTV16 4K\nhttp://h/16-4k\n";
+        // 同一基名的两个清晰度变体仍按 base 归并；名称不同时用频道名区分线路标签。
+        String text = "#EXTINF:-1 tvg-id=\"CCTV16\" group-title=\"央视频\",CCTV16 4K\nhttp://h/16-4k\n"
+                + "#EXTINF:-1 tvg-id=\"CCTV16\" group-title=\"央视频\",CCTV16HD\nhttp://h/16-hd\n";
         Playlist playlist = M3uParser.parse(text);
 
         assertEquals(1, playlist.size());
         Channel c = playlist.channels.get(0);
         assertEquals(2, c.lineCount());
         assertEquals("央视频", c.lineLabel(0));
-        assertEquals("央视频（CCTV16 4K）", c.lineLabel(1));
+        assertEquals("央视频（CCTV16HD）", c.lineLabel(1));
     }
 
     @Test
@@ -292,6 +293,111 @@ public class M3uParserTest {
         assertEquals(1, p.byGroup("港澳台").size());
         assertEquals("港澳台", p.byGroup("港澳台").get(0).group);
         assertEquals(1, p.byGroup("卫视").size());
+    }
+
+    @Test
+    public void mergesSdAndHdByBaseNameAndPrefersHd() {
+        String text = "#EXTM3U\n"
+                + "#EXTINF:-1,CCTV1\nhttp://h/cctv1-sd\n"
+                + "#EXTINF:-1,CCTV1HD\nhttp://h/cctv1-hd\n";
+        Playlist p = M3uParser.parse(text);
+
+        assertEquals(1, p.size());
+        Channel c = p.channels.get(0);
+        assertEquals("CCTV1", c.name);
+        assertEquals(2, c.lineCount());
+        assertEquals(com.ying.iptv.data.ChannelQuality.SD, c.lineQuality(0));
+        assertEquals(com.ying.iptv.data.ChannelQuality.HD, c.lineQuality(1));
+        assertEquals(1, c.bestLineIndex());
+        assertTrue(c.lineDisplayLabel(0).contains("SD"));
+        assertTrue(c.lineDisplayLabel(1).contains("HD"));
+    }
+
+    @Test
+    public void fourKOutranksHdRegardlessOfSourceOrder() {
+        String text = "#EXTM3U\n"
+                + "#EXTINF:-1,CCTV16HD\nhttp://h/16-hd\n"
+                + "#EXTINF:-1,CCTV16 4K\nhttp://h/16-4k\n";
+        Playlist p = M3uParser.parse(text);
+
+        assertEquals(1, p.size());
+        Channel c = p.channels.get(0);
+        assertEquals("CCTV16", c.name);
+        assertEquals(2, c.lineCount());
+        assertEquals(com.ying.iptv.data.ChannelQuality.UHD_4K, c.lineQuality(1));
+        assertEquals(1, c.bestLineIndex());
+        assertEquals(1, c.lineForQuality(com.ying.iptv.data.ChannelQuality.UHD_4K));
+        assertEquals(0, c.lineForQuality(com.ying.iptv.data.ChannelQuality.HD));
+    }
+
+    @Test
+    public void doesNotTreatCctv4kAsCctv4Variant() {
+        String text = "#EXTM3U\n"
+                + "#EXTINF:-1,CCTV4\nhttp://h/4-sd\n"
+                + "#EXTINF:-1,CCTV4K\nhttp://h/4k\n";
+        Playlist p = M3uParser.parse(text);
+
+        assertEquals(2, p.size());
+        assertEquals("CCTV4", p.channels.get(0).name);
+        assertEquals("CCTV4K", p.channels.get(1).name);
+    }
+
+    @Test
+    public void mergesHyphenatedSdNameWithHdSuffix() {
+        String text = "#EXTM3U\n"
+                + "#EXTINF:-1,CCTV-3\nhttp://h/3-sd\n"
+                + "#EXTINF:-1,CCTV3HD\nhttp://h/3-hd\n";
+        Playlist p = M3uParser.parse(text);
+
+        assertEquals(1, p.size());
+        assertEquals(2, p.channels.get(0).lineCount());
+        assertEquals(1, p.channels.get(0).bestLineIndex());
+    }
+
+    @Test
+    public void mergesSdHdVariantsWithDifferentTvgIdsByBase() {
+        // S2 回归：源站给 SD/HD 变体写了不同 tvg-id，不能因此拆成两个频道。
+        String text = "#EXTM3U\n"
+                + "#EXTINF:-1 tvg-id=\"CCTV1\" group-title=\"央视\",CCTV1\n"
+                + "http://h/cctv1-sd\n"
+                + "#EXTINF:-1 tvg-id=\"CCTV1HD\" group-title=\"央视\",CCTV1HD\n"
+                + "http://h/cctv1-hd\n";
+        Playlist p = M3uParser.parse(text);
+
+        assertEquals(1, p.size());
+        Channel c = p.channels.get(0);
+        assertEquals(2, c.lineCount());
+        assertEquals(com.ying.iptv.data.ChannelQuality.SD, c.lineQuality(0));
+        assertEquals(com.ying.iptv.data.ChannelQuality.HD, c.lineQuality(1));
+        assertEquals(1, c.bestLineIndex());
+    }
+
+    @Test
+    public void doesNotMergeDifferentBasesWithSameTvgId() {
+        // S2 回归：tvg-id 相同但基名不同，是源站误用 ID，不得静默合并。
+        String text = "#EXTM3U\n"
+                + "#EXTINF:-1 tvg-id=\"shared\" group-title=\"组1\",CCTV1\n"
+                + "http://h/cctv1\n"
+                + "#EXTINF:-1 tvg-id=\"shared\" group-title=\"组2\",湖南卫视\n"
+                + "http://h/hunan\n";
+        Playlist p = M3uParser.parse(text);
+
+        assertEquals(2, p.size());
+        assertEquals("CCTV1", p.channels.get(0).name);
+        assertEquals("湖南卫视", p.channels.get(1).name);
+        assertEquals(1, p.channels.get(0).lineCount());
+        assertEquals(1, p.channels.get(1).lineCount());
+    }
+
+    @Test
+    public void disambiguatesDuplicateQualityLabels() {
+        String text = "#EXTM3U\n"
+                + "#EXTINF:-1,安徽卫视HD\nhttp://h/ahhd1\n"
+                + "#EXTINF:-1,安徽卫视HD\nhttp://h/ahhd2\n";
+        Channel c = M3uParser.parse(text).channels.get(0);
+        assertEquals(2, c.lineCount());
+        assertTrue(c.lineDisplayLabel(0).contains("源1"));
+        assertTrue(c.lineDisplayLabel(1).contains("源2"));
     }
 
 }

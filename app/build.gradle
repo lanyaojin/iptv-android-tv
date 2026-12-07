@@ -20,8 +20,8 @@ android {
         applicationId "com.ying.iptv"
         minSdk 21
         targetSdk 34
-        versionCode 9
-        versionName "1.0.8"
+        versionCode 13
+        versionName "1.1.2"
         buildConfigField "String", "DEFAULT_SOURCE_URL", defaultSourceLiteral
     }
 
@@ -75,6 +75,16 @@ dependencies {
     implementation 'androidx.media3:media3-exoplayer:1.5.1'
     implementation 'androidx.media3:media3-exoplayer-hls:1.5.1'
     implementation 'androidx.media3:media3-ui:1.5.1'
+    // FFmpeg 扩展没有 Maven 产物：Java 层源码放在 app/src/main/java/androidx/media3/decoder/ffmpeg，
+    // 四个 ABI 的预编译 libffmpegJNI.so 放在 app/src/main/jniLibs（沿用上一轮已验证的 .so）。
+    // DefaultRenderersFactory 通过反射加载 FfmpegAudioRenderer，proguard-rules.pro 已保留这些类。
+    implementation 'com.journeyapps:zxing-android-embedded:4.3.0'
+    // NAS 媒体库：SMB2/SMB3 客户端。jcifs-ng 是纯 Java 实现，不需要 NDK，
+    // 能在 Android 上直接读写 SMB 共享，用来浏览 NAS 目录和随机读视频文件。
+    implementation 'eu.agno3.jcifs:jcifs-ng:2.1.10'
+    implementation 'org.slf4j:slf4j-api:1.7.36'
+    // R8 需要 slf4j 绑定类；用 NOP 实现让 jcifs 日志静默，不打印账号信息。
+    implementation 'org.slf4j:slf4j-nop:1.7.36'
 
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.robolectric:robolectric:4.14.1'

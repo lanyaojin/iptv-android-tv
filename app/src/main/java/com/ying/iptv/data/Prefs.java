@@ -24,8 +24,20 @@ public class Prefs {
     private static final String KEY_FAVORITES = "favorites";
     private static final String KEY_REMEMBER = "remember";
     private static final String KEY_NEED_REFRESH = "need_refresh";
+    /** 视频亮度补偿 -20..+20（0 = 不调整）。MainActivity 的偏好监听器按 key 分发。 */
+    public static final String KEY_BRIGHTNESS = "video_brightness";
+    /** 色彩元数据缺失时的处理：0=自动、1=BT.709 limited、2=BT.709 full。 */
+    public static final String KEY_COLOR_RANGE = "color_range_mode";
     /** 每个频道上次稳定播放的线路下标，键为「line_」+ Channel.key()。 */
     private static final String KEY_LINE_PREFIX = "line_";
+    /** 全局 remembered quality：默认 4K，缺档时自动回退最高可用清晰度。 */
+    private static final String KEY_PREFERRED_QUALITY = "preferred_quality";
+    /** FFmpeg 直连音频 PCM 增益，1.0~3.0。 */
+    private static final String KEY_AUDIO_GAIN = "audio_gain";
+    /** 画面比例：0=自动、1=原始、2=拉伸、3=裁剪。 */
+    private static final String KEY_ASPECT_MODE = "aspect_mode";
+    /** NAS 影片断点续播：键为「nas_pos_」+ 完整路径的哈希，值为毫秒。 */
+    private static final String KEY_NAS_POS_PREFIX = "nas_pos_";
 
     private final SharedPreferences sp;
 
@@ -152,6 +164,54 @@ public class Prefs {
         sp.edit().putInt(KEY_LINE_PREFIX + channelKey, line).apply();
     }
 
+    public ChannelQuality getPreferredQuality() {
+        int value = sp.getInt(KEY_PREFERRED_QUALITY, ChannelQuality.UHD_4K.ordinal());
+        ChannelQuality[] values = ChannelQuality.values();
+        return value >= 0 && value < values.length ? values[value] : ChannelQuality.UHD_4K;
+    }
+
+    public void setPreferredQuality(ChannelQuality quality) {
+        ChannelQuality value = quality == null ? ChannelQuality.UHD_4K : quality;
+        sp.edit().putInt(KEY_PREFERRED_QUALITY, value.ordinal()).apply();
+    }
+
+    public float getAudioGain() {
+        float value = sp.getFloat(KEY_AUDIO_GAIN, 3.0f);
+        return Math.max(1.0f, Math.min(3.0f, value));
+    }
+
+    public void setAudioGain(float value) {
+        sp.edit().putFloat(KEY_AUDIO_GAIN, Math.max(1.0f, Math.min(3.0f, value))).apply();
+    }
+
+    public int getAspectMode() {
+        int mode = sp.getInt(KEY_ASPECT_MODE, 0);
+        return mode >= 0 && mode <= 3 ? mode : 0;
+    }
+
+    public void setAspectMode(int mode) {
+        sp.edit().putInt(KEY_ASPECT_MODE, mode >= 0 && mode <= 3 ? mode : 0).apply();
+    }
+
+    // ---------------- NAS 断点续播 ----------------
+
+    /** 取影片上次播放位置（毫秒）。key 用路径的稳定哈希，避免 SharedPreferences 键过长。 */
+    public long getNasPosition(String key) {
+        if (key == null || key.isEmpty() || !isRemember()) return 0L;
+        return Math.max(0L, sp.getLong(KEY_NAS_POS_PREFIX + Integer.toHexString(key.hashCode()), 0L));
+    }
+
+    /** 保存影片播放位置；播完（position<=0）时清除记录。 */
+    public void setNasPosition(String key, long positionMs) {
+        if (key == null || key.isEmpty()) return;
+        String prefKey = KEY_NAS_POS_PREFIX + Integer.toHexString(key.hashCode());
+        if (!isRemember() || positionMs <= 0L) {
+            sp.edit().remove(prefKey).apply();
+            return;
+        }
+        sp.edit().putLong(prefKey, positionMs).apply();
+    }
+
     // ---------------- 收藏 ----------------
 
     public Set<String> getFavorites() {
@@ -185,5 +245,41 @@ public class Prefs {
 
     public void setNeedRefresh(boolean need) {
         sp.edit().putBoolean(KEY_NEED_REFRESH, need).apply();
+    }
+
+    // ---------------- 画面调节 ----------------
+
+    /** 视频亮度补偿，-20..+20，0 表示不调整。 */
+    public int getBrightness() {
+        int value = sp.getInt(KEY_BRIGHTNESS, 0);
+        return Math.max(-20, Math.min(20, value));
+    }
+
+    public void setBrightness(int value) {
+        sp.edit().putInt(KEY_BRIGHTNESS, Math.max(-20, Math.min(20, value))).apply();
+    }
+
+    /** 色彩元数据缺失时的处理：0=自动（不覆盖）、1=BT.709 limited、2=BT.709 full。 */
+    public int getColorRangeMode() {
+        int mode = sp.getInt(KEY_COLOR_RANGE, 0);
+        return mode >= 0 && mode <= 2 ? mode : 0;
+    }
+
+    public void setColorRangeMode(int mode) {
+        sp.edit().putInt(KEY_COLOR_RANGE, mode >= 0 && mode <= 2 ? mode : 0).apply();
+    }
+
+    /**
+     * 设置页是半透明悬浮 Activity，改动画面参数时需要在仍可见的视频上立刻生效，
+     * 因此用 SharedPreferences 监听器通知 MainActivity，而不是等返回后 onResume。
+     */
+    public void registerChangeListener(
+            SharedPreferences.OnSharedPreferenceChangeListener listener) {
+        sp.registerOnSharedPreferenceChangeListener(listener);
+    }
+
+    public void unregisterChangeListener(
+            SharedPreferences.OnSharedPreferenceChangeListener listener) {
+        sp.unregisterOnSharedPreferenceChangeListener(listener);
     }
 }

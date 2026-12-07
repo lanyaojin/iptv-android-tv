@@ -80,6 +80,8 @@ public class ChannelAdapter extends RecyclerView.Adapter<ChannelAdapter.VH> {
         holder.name.setText(channel.name);
         holder.number.setText(channel.displayNumber());
         holder.star.setVisibility(favorites.contains(channel.key()) ? View.VISIBLE : View.GONE);
+        // 多源角标：提示点开该频道会弹出源选择框（无数字键/INFO 键遥控器的重要入口）。
+        holder.multiSource.setVisibility(channel.hasMultipleLines() ? View.VISIBLE : View.GONE);
         boolean playing = channel.number == selectedNumber;
         holder.name.setTextColor(playing ? Color.parseColor("#FF3EA6FF") : Color.parseColor("#FFF2F5F9"));
         holder.number.setTextColor(playing ? Color.parseColor("#FF3EA6FF") : Color.parseColor("#FF6B7787"));
@@ -100,7 +102,7 @@ public class ChannelAdapter extends RecyclerView.Adapter<ChannelAdapter.VH> {
     }
 
     static class VH extends RecyclerView.ViewHolder {
-        final TextView name, number, star;
+        final TextView name, number, star, multiSource;
         final ImageView logo;
 
         VH(@NonNull View itemView) {
@@ -108,6 +110,7 @@ public class ChannelAdapter extends RecyclerView.Adapter<ChannelAdapter.VH> {
             name = itemView.findViewById(R.id.name);
             number = itemView.findViewById(R.id.number);
             star = itemView.findViewById(R.id.star);
+            multiSource = itemView.findViewById(R.id.multi_source);
             logo = itemView.findViewById(R.id.logo);
             itemView.setOnFocusChangeListener((v, hasFocus) -> {
                 float scale = hasFocus ? 1.06f : 1f;

@@ -3,7 +3,10 @@
 只做一件事：打开电视就是直播频道。基于公开版 media3/ExoPlayer 重写，不依赖任何私有 AAR，可独立编译。
 
 - 包名：`com.ying.iptv`　版本：`1.0.8 (9)`　minSdk 21 / targetSdk 34 / compileSdk 35
-- 产物：`app/build/outputs/apk/release/app-release.apk`（纯 Java 实现，无 so，单个 APK 通吃 32/64 位）
+- 产物：`app/build/outputs/apk/release/app-release.apk`（含 FFmpeg JNI，覆盖 arm64-v8a / armeabi-v7a / x86 / x86_64 四个 ABI）
+- **FFmpeg 扩展**：内置 FFmpeg 6.0 解码扩展（四个 ABI 的 `libffmpegJNI.so`，启用 mp1/mp2/mp3 解码器）。Java 层取自 `androidx/media` 1.5.1 官方源码，放在 `app/src/main/java/androidx/media3/decoder/ffmpeg/`，并把 `AUDIO_MPEG_L2` 正确映射到 `mp2`；Maven 不分发 `media3-exoplayer-ffmpeg`，因此用「Maven media3 1.5.1 AAR + 官方扩展 Java 源码 + 预编译 .so」的方式集成。ExoPlayer 以 `EXTENSION_RENDERER_MODE_ON` 使用它：H.264/HEVC 等仍走 MediaCodec 硬件解码（流畅），只有 MediaCodec 不支持的 **MP2（MPEG-1 Layer II）** 音频才由 FFmpeg 兜底解码。
+- **画面调节**：设置页提供「亮度补偿」滑杆（-20..+20，只作用于视频输出层）与「色彩范围」（自动 / BT.709 limited / BT.709 full），用于修正**缺少色彩元数据的 H.264 组播流**偏暗的问题；默认「自动」不覆盖设备行为。
+- **半透明设置/分类**：设置页是半透明悬浮 Activity，频道分类浮层也是半透明遮罩，打开时节目继续播放且背后视频可见。
 - 无预置源：首次启动进入引导页，在设置里填入你自己的 M3U/M3U8 直播源地址即可
 
 ## 遥控器操作
@@ -31,7 +34,7 @@
 - **容错解析**：支持 `tvg-id` / `tvg-name` / `tvg-logo` / `group-title` / `#EXTGRP`，频道名含逗号、BOM、GBK 编码、CRLF 均可解析；忽略 `#EXTVLCOPT`、`#KODIPROP`。
 - **断流重连**：连接超时/5xx/403 等可恢复错误自动重试 3 次（0.8s / 1.6s / 2.4s 退避）；HTTP 400/401/404/410、内容不是视频流、HLS 清单解析失败等确定性错误立即提示，不空等。
 - **快速换线**：多线路频道首轮失败立即切到下一条线路（不再空等 3 次重连），并显示「正在切换线路」提示；一圈线路都失败后回到最稳线路做一次完整重连兜底，仍失败才提示。带频次限制，抖动源不会无限换线。失败后按 OK 可手动重试 / 换线。
-- **直播缓冲**：按 HLS 短直播窗口调整起播与恢复缓冲（15s / 30s 目标，1.5s / 3s 起播阈值），减少起播等待与偶发波动。
+- **直播缓冲**：按 HLS 短直播窗口调整缓冲（15s / 30s 目标，起播阈值 500ms，播放中再缓冲恢复阈值 2000ms）：换台起播保持快，播放中断流时给 1 秒余量减少卡顿。
 - **HLS 识别**：除 `.m3u8` 外，也识别 `/hls/`、`/live/`、`/relay/`、`/proxy/` 等中转路径，以及末段为纯数字或无扩展名的中转地址（咪咕数字代理会 302 到带签名的 m3u8）；明确的文件流后缀（`.ts`/`.mp4` 等）仍按渐进式处理。
 - **后台恢复**：从主屏/其他应用返回时自动恢复播放。
 - **离线兜底**：直播源缓存 6 小时；网络异常时自动使用旧缓存，保证有台可看。
@@ -41,21 +44,28 @@
 
 前置：JDK 17+（本项目用 21 验证）、Android SDK Platform 35 + Build-Tools 35.0.0。
 
-```bash
-cd iptv-app
-# local.properties（已在仓库外，含本机路径与签名口令，勿提交）
-#   sdk.dir=...
-#   storeFile=keystore/iptv-release.jks
-#   keyAlias=iptv / storePassword=... / keyPassword=...
+media3 使用 Maven 官方 AAR（`androidx.media3:media3-exoplayer / -hls / -ui:1.5.1`）。FFmpeg 扩展不通过 Maven 分发（`media3-exoplayer-ffmpeg` 不存在），因此：
 
-./gradlew :app:assembleRelease
+- `app/src/main/java/androidx/media3/decoder/ffmpeg/` 放入 `androidx/media` **1.5.1** 标签的 5 个 Java 源文件（`FfmpegLibrary` 需把 `AUDIO_MPEG_L2` 映射到 `mp2`；源码里的 checkerframework `@MonotonicNonNull` 改成 `androidx.annotation.Nullable`，避免引入 compileOnly 依赖）。
+- `app/src/main/jniLibs/<abi>/libffmpegJNI.so` 放入四个 ABI 的预编译库（由 media 1.5.1 的 `build_ffmpeg.sh` 配 FFmpeg 6.0 + NDK r26b 生成，启用 mp1/mp2/mp3）。
+- `DefaultRenderersFactory` 通过反射加载 `FfmpegAudioRenderer`，`proguard-rules.pro` 已保留 `androidx.media3.decoder.ffmpeg.**`，R8 不会移除。
+
+这样无需同级的 media 源码检出、无需本机 NDK/CMake 即可直接构建：
+
+```bash
+# local.properties（已在 .gitignore 中，勿提交）
+#   sdk.dir=...
+# 有发布密钥库时可另外配置 storeFile/keyAlias/storePassword/keyPassword；
+# 未配置时 release 使用 Android 调试签名（仅供验证，不适合正式分发）。
+
+./gradlew :app:assembleRelease --no-daemon
 # 可选：希望首次启动就自动加载自己的直播源（仅本机使用，勿把地址写进仓库）
-./gradlew :app:assembleRelease -PdefaultSourceUrl=<你的M3U地址>
+./gradlew :app:assembleRelease --no-daemon -PdefaultSourceUrl=<你的M3U地址>
 ```
 
 产物：`app/build/outputs/apk/release/app-release.apk`。
 
-签名证书：`keystore/iptv-release.jks`（口令见本地 `local.properties`，不在仓库中）。升级安装必须用同一证书，请自行备份。
+签名证书：未提供发布密钥库时 APK 使用调试签名；正式分发请用同一发布证书签名，以便后续升级安装。
 
 ## 安装到电视
 
@@ -81,6 +91,7 @@ app/src/main/java/com/ying/iptv/
 │   ├── GroupRules.java            分组归类规则（内置 + admin 后台规则同步）
 │   └── PlaylistRepository.java    下载 + 6h 缓存 + 失败回退 + 编码嗅探 + 规则缓存
 ├── player/PlayerController.java   ExoPlayer 封装：HLS/Progressive 建源、缓冲、重连
+├── player/ColorInfoRenderersFactory.java  缺色彩元数据时显式指定 BT.709 limited/full
 └── ui/                            ChannelAdapter / GroupAdapter / ImageLoader
 ```
 
