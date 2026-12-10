@@ -10,6 +10,9 @@ if (localFile.exists()) localFile.withInputStream { localProps.load(it) }
 // 公开仓库与公开 APK 不带此参数，因此不含任何私有地址。
 //   ./gradlew :app:assembleRelease -PdefaultSourceUrl=<你的M3U地址>
 def defaultSource = (project.findProperty('defaultSourceUrl') ?: '').toString()
+def telecomSource = (project.findProperty('telecomSourceUrl') ?: '').toString()
+def networkSource = (project.findProperty('networkSourceUrl') ?: '').toString()
+def lit = { String v -> '"' + v.replace('\\', '\\\\').replace('"', '\\"') + '"' }
 def defaultSourceLiteral = '"' + defaultSource.replace('\\', '\\\\').replace('"', '\\"') + '"'
 
 android {
@@ -20,9 +23,30 @@ android {
         applicationId "com.ying.iptv"
         minSdk 21
         targetSdk 34
-        versionCode 13
-        versionName "1.1.2"
+        versionCode 26
+        versionName "1.2.5"
         buildConfigField "String", "DEFAULT_SOURCE_URL", defaultSourceLiteral
+        buildConfigField "String", "DEFAULT_SOURCE_NAME", '"本地电信"'
+        buildConfigField "boolean", "NETWORK_FLAVOR", "false"
+    }
+
+    flavorDimensions "source"
+    productFlavors {
+        telecom {
+            dimension "source"
+            applicationId "com.ying.iptv"
+            buildConfigField "String", "DEFAULT_SOURCE_URL", lit(telecomSource)
+            buildConfigField "String", "DEFAULT_SOURCE_NAME", '"本地电信"'
+            buildConfigField "boolean", "NETWORK_FLAVOR", "false"
+        }
+        network {
+            dimension "source"
+            applicationId "com.ying.iptv.network"
+            versionNameSuffix "-net"
+            buildConfigField "String", "DEFAULT_SOURCE_URL", lit(networkSource)
+            buildConfigField "String", "DEFAULT_SOURCE_NAME", '"网络源1905"'
+            buildConfigField "boolean", "NETWORK_FLAVOR", "true"
+        }
     }
 
     signingConfigs {

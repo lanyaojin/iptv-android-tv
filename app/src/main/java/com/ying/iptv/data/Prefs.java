@@ -104,7 +104,15 @@ public class Prefs {
     /** 当前源；尚未配置任何源时返回 null，调用方需判空。 */
     public Source currentSource() {
         List<Source> sources = getSources();
-        if (sources.isEmpty()) return null;
+        if (sources.isEmpty()) {
+            // 首次/数据被清时按 flavor 预置默认源（电信/网络），避免电视上手动输入长地址
+            Source def = new Source(com.ying.iptv.BuildConfig.DEFAULT_SOURCE_NAME,
+                    com.ying.iptv.BuildConfig.DEFAULT_SOURCE_URL);
+            sources.add(def);
+            saveSources(sources);
+            setCurrentSource(0);
+            return def;
+        }
         return sources.get(getCurrentSource());
     }
 

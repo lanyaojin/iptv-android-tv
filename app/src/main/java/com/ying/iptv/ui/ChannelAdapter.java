@@ -12,6 +12,7 @@ import androidx.recyclerview.widget.RecyclerView;
 
 import com.ying.iptv.R;
 import com.ying.iptv.data.Channel;
+import com.ying.iptv.data.TvodRepository;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -28,6 +29,8 @@ public class ChannelAdapter extends RecyclerView.Adapter<ChannelAdapter.VH> {
     }
 
     private final List<Channel> items = new ArrayList<>();
+    private final java.util.Set<String> catchupNames = new HashSet<>();
+    private Channel focusedChannel;
     private final Set<String> favorites = new HashSet<>();
     private final Listener listener;
     private int selectedNumber = -1;
@@ -45,6 +48,14 @@ public class ChannelAdapter extends RecyclerView.Adapter<ChannelAdapter.VH> {
         if (favorites != null) this.favorites.addAll(favorites);
         notifyDataSetChanged();
     }
+
+    public void setCatchupNames(java.util.Set<String> names) {
+        catchupNames.clear();
+        if (names != null) catchupNames.addAll(names);
+        notifyDataSetChanged();
+    }
+
+    public Channel focusedChannel() { return focusedChannel; }
 
     public void setSelected(int number) {
         int old = selectedNumber;
@@ -82,6 +93,9 @@ public class ChannelAdapter extends RecyclerView.Adapter<ChannelAdapter.VH> {
         holder.star.setVisibility(favorites.contains(channel.key()) ? View.VISIBLE : View.GONE);
         // 多源角标：提示点开该频道会弹出源选择框（无数字键/INFO 键遥控器的重要入口）。
         holder.multiSource.setVisibility(channel.hasMultipleLines() ? View.VISIBLE : View.GONE);
+        holder.catchupBadge.setVisibility(
+                catchupNames.contains(TvodRepository.normalize(channel.name))
+                        ? View.VISIBLE : View.GONE);
         boolean playing = channel.number == selectedNumber;
         holder.name.setTextColor(playing ? Color.parseColor("#FF3EA6FF") : Color.parseColor("#FFF2F5F9"));
         holder.number.setTextColor(playing ? Color.parseColor("#FF3EA6FF") : Color.parseColor("#FF6B7787"));
@@ -89,6 +103,12 @@ public class ChannelAdapter extends RecyclerView.Adapter<ChannelAdapter.VH> {
 
         holder.itemView.setOnClickListener(v -> {
             if (listener != null) listener.onClick(channel);
+        });
+        holder.itemView.setOnFocusChangeListener((v, hasFocus) -> {
+            float scale = hasFocus ? 1.06f : 1f;
+            v.animate().scaleX(scale).scaleY(scale).setDuration(120).start();
+            v.setZ(hasFocus ? 10f : 0f);
+            if (hasFocus) focusedChannel = channel;
         });
         holder.itemView.setOnLongClickListener(v -> {
             if (listener != null) listener.onLongClick(channel);
@@ -102,7 +122,7 @@ public class ChannelAdapter extends RecyclerView.Adapter<ChannelAdapter.VH> {
     }
 
     static class VH extends RecyclerView.ViewHolder {
-        final TextView name, number, star, multiSource;
+        final TextView name, number, star, multiSource, catchupBadge;
         final ImageView logo;
 
         VH(@NonNull View itemView) {
@@ -111,12 +131,8 @@ public class ChannelAdapter extends RecyclerView.Adapter<ChannelAdapter.VH> {
             number = itemView.findViewById(R.id.number);
             star = itemView.findViewById(R.id.star);
             multiSource = itemView.findViewById(R.id.multi_source);
+            catchupBadge = itemView.findViewById(R.id.catchup_badge);
             logo = itemView.findViewById(R.id.logo);
-            itemView.setOnFocusChangeListener((v, hasFocus) -> {
-                float scale = hasFocus ? 1.06f : 1f;
-                v.animate().scaleX(scale).scaleY(scale).setDuration(120).start();
-                v.setZ(hasFocus ? 10f : 0f);
-            });
         }
     }
 }

@@ -19,7 +19,7 @@ public final class AspectRatioPolicy {
         return mode >= MODE_AUTO && mode <= MODE_ZOOM ? mode : MODE_AUTO;
     }
 
-    /** 自动模式：4:3/SD 裁剪填满，16:9/HD/4K 保持原始比例。 */
+    /** 自动模式（1.1.4）：一律原始比例完整显示，不再 SD 裁剪填满切掉上下。 */
     public static int resizeMode(int mode, int width, int height) {
         switch (normalizeMode(mode)) {
             case MODE_FILL:
@@ -30,7 +30,7 @@ public final class AspectRatioPolicy {
                 return RESIZE_FIT;
             case MODE_AUTO:
             default:
-                return isFourThree(width, height) ? RESIZE_ZOOM : RESIZE_FIT;
+                return RESIZE_FIT;
         }
     }
 

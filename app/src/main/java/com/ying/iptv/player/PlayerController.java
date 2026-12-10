@@ -129,6 +129,39 @@ public class PlayerController implements Player.Listener {
     private boolean backgroundMode;
     private Listener listener;
     private FrameListener frameListener;
+    /** 上层切台 generation 标签：首帧/失败回调据此做真校验，迟到回调可识别。 */
+    private int sessionTag;
+    private boolean hasBeenReady;
+    private long lastPosition;
+    private long lastAdvanceAt;
+    /** 卡死看门狗：已起播但位置 7 秒不前进（GOP 僵尸只吐一截就饿死）判定卡死，
+     *  交上层换源/降级，而不是无限缓冲。暂停/后台准备不计。 */
+    private final Runnable stallWatchdog = new Runnable() {
+        @Override public void run() {
+            if (failed || url == null || isSmb(url)) return; // NAS 点播缓冲不判卡死
+            long now = SystemClock.elapsedRealtime();
+            long pos = 0;
+            try { pos = player.getCurrentPosition(); } catch (Exception ignored) {}
+            if (!player.getPlayWhenReady()) {
+                lastPosition = pos; lastAdvanceAt = now;
+            } else if (pos > lastPosition + 250 || pos < lastPosition - 1000) {
+                lastPosition = pos; lastAdvanceAt = now;
+            } else if (hasBeenReady && now - lastAdvanceAt > 7000L) {
+                Log.w(TAG, "stall detected: position stuck at " + pos
+                        + " for " + (now - lastAdvanceAt) + "ms: " + url);
+                fail("播放卡死");
+                return;
+            } else if (!hasBeenReady && !backgroundMode && now - startedAt > 15000L) {
+                Log.w(TAG, "no-ready timeout 15s: " + url);
+                fail("打开超时");
+                return;
+            }
+            handler.postDelayed(this, 2000L);
+        }
+    };
+
+    public void setSessionTag(int tag) { sessionTag = tag; }
+    public int sessionTag() { return sessionTag; }
 
     public PlayerController(Context context, PlayerView view) {
         Context app = context.getApplicationContext();
@@ -386,6 +419,8 @@ public class PlayerController implements Player.Listener {
             player.prepare();
             if (this.startPositionMs > 0L) player.seekTo(this.startPositionMs);
             player.setPlayWhenReady(false);
+            handler.removeCallbacks(stallWatchdog);
+            handler.postDelayed(stallWatchdog, 2000L);
         } catch (Exception e) {
             fail(friendly(e));
         }
@@ -394,6 +429,8 @@ public class PlayerController implements Player.Listener {
     /** 首帧已上屏且视图已切前台后调用：同一时刻放开音频与播放，音画同起。 */
     public void startAudible() {
         backgroundMode = false;
+        lastAdvanceAt = SystemClock.elapsedRealtime();
+        try { lastPosition = player.getCurrentPosition(); } catch (Exception ignored) {}
         player.setVolume(1f);
         player.setPlayWhenReady(true);
     }
@@ -467,6 +504,9 @@ public class PlayerController implements Player.Listener {
         quality.reset(startedAt);
         rebufferCount = 0;
         playbackReady = false;
+        hasBeenReady = false;
+        lastPosition = 0;
+        lastAdvanceAt = startedAt;
     }
 
     private void start() {
@@ -484,6 +524,8 @@ public class PlayerController implements Player.Listener {
             // 因此这里不会影响 1.0.9 的换台速度。
             if (startPositionMs > 0L) player.seekTo(startPositionMs);
             player.setPlayWhenReady(!backgroundMode);
+            handler.removeCallbacks(stallWatchdog);
+            handler.postDelayed(stallWatchdog, 2000L);
         } catch (Exception e) {
             fail(friendly(e));
         }
@@ -566,6 +608,7 @@ public class PlayerController implements Player.Listener {
     public void onPlaybackStateChanged(int state) {
         if (state == Player.STATE_READY) {
             playbackReady = true;
+            hasBeenReady = true;
             // 真机换台耗时打点：从 play()/retry()/resume() 到 STATE_READY。
             // 电视上可用 logcat -s SwitchTiming 查看，便于验证 <1s 目标。
             Log.d(TAG, "ready in " + (SystemClock.elapsedRealtime() - startedAt)
@@ -643,7 +686,7 @@ public class PlayerController implements Player.Listener {
         while (t != null) {
             if (t instanceof HttpDataSource.InvalidResponseCodeException) {
                 int code = ((HttpDataSource.InvalidResponseCodeException) t).responseCode;
-                if (code == 400 || code == 401 || code == 404 || code == 410) {
+                if (code == 400 || code == 401 || code == 403 || code == 404 || code == 410) {
                     return "源地址返回 HTTP " + code + "，该频道不可用";
                 }
             }
@@ -715,7 +758,7 @@ public class PlayerController implements Player.Listener {
     }
 
     /** 当前已缓冲但尚未播放的时长（ms），用于观测缓冲水位。 */
-    private long bufferedAheadMs() {
+    public long bufferedAheadMs() {
         try {
             long buffered = player.getBufferedPosition();
             long position = player.getCurrentPosition();

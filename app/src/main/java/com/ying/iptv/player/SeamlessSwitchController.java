@@ -27,24 +27,20 @@ public final class SeamlessSwitchController {
     private static final String TAG = "SwitchTiming";
     /** 新台迟迟不出首帧时放弃本次切换；旧台保持播放，不把用户卡在半途。 */
     private static final long SWITCH_TIMEOUT_MS = 12000L;
+    /** 异地源：首帧后攒约 2.5 秒缓冲再提交。央视频 HLS 直播窗缓冲水位常在 0.2-1.4 秒、
+     * 8 秒门槛实测达不到，每次切台白等满 12 秒；2.5 秒/最多等 5 秒兼顾不卡与速度。 */
+    private static final long REMOTE_BUFFER_GATE_MS = 2500L;
+    private static final long REMOTE_GATE_MAX_WAIT_MS = 5000L;
+    private static final long REMOTE_SWITCH_TIMEOUT_MS = 30000L;
+    private boolean remoteMode;
+    private long firstFrameAt;
 
     private final PlayerController[] slots = new PlayerController[2];
     private final PlayerView[] views = new PlayerView[2];
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final SwitchState state = new SwitchState(0);
-    private final Runnable switchTimeout = new Runnable() {
-        @Override
-        public void run() {
-            if (!state.isSwitching()) return;
-            int slot = state.pendingSlot();
-            int gen = state.generation();
-            if (!state.cancel(gen)) return;
-            stopSlot(slot);
-            Log.w(TAG, "switch timeout after " + SWITCH_TIMEOUT_MS + " ms, old channel kept");
-            // 待切台失败：在播频道没有出错，上层不能对它做换线/重试。
-            if (listener != null) listener.onPendingFailed("新频道打开超时，请换台重试");
-        }
-    };
+    /** 本次切换的超时回调，捕获发起时的 generation；迟到的旧超时不能取消新切换。 */
+    private Runnable switchTimeout;
 
     private PlayerController.Listener listener;
     private boolean started;
@@ -81,6 +77,11 @@ public final class SeamlessSwitchController {
 
     public float getAudioGain() {
         return slots[state.activeSlot()].getAudioGain();
+    }
+
+    /** 异地源策略开关：只影响缓冲门与切换超时，本地源保持小缓冲快切台。 */
+    public void setRemoteMode(boolean remote) {
+        remoteMode = remote;
     }
 
     public void setAspectMode(int mode) {
@@ -131,17 +132,27 @@ public final class SeamlessSwitchController {
         }
         int stale = state.request();
         if (stale >= 0) stopSlot(stale);
-        handler.removeCallbacks(switchTimeout);
+        if (switchTimeout != null) handler.removeCallbacks(switchTimeout);
 
         int pending = state.pendingSlot();
+        firstFrameAt = 0L;
         switchRequestedAt = SystemClock.elapsedRealtime();
         pendingPreparedAt = switchRequestedAt;
         pendingUrl = address;
         views[pending].setVisibility(View.VISIBLE); // 叠在旧画面之下，不黑屏
-        Log.d(TAG, "prepare pending slot=" + pending + " gen=" + state.generation()
+        final int gen = state.generation();
+        Log.d(TAG, "prepare pending slot=" + pending + " gen=" + gen
                 + " while slot=" + state.activeSlot() + " keeps playing: " + address);
+        slots[pending].setSessionTag(gen);
         slots[pending].prepareOnly(address, startPositionMs);
-        handler.postDelayed(switchTimeout, SWITCH_TIMEOUT_MS);
+        switchTimeout = () -> {
+            if (!state.canCommit(gen, pending)) return;
+            if (!state.cancel(gen)) return;
+            stopSlot(pending);
+            Log.w(TAG, "switch timeout gen=" + gen + ", old channel kept");
+            if (listener != null) listener.onPendingFailed("新频道打开超时");
+        };
+        handler.postDelayed(switchTimeout, remoteMode ? REMOTE_SWITCH_TIMEOUT_MS : SWITCH_TIMEOUT_MS);
     }
 
     /** 手动重试只作用于当前在播的频道；在途的待切台先取消。 */
@@ -162,7 +173,7 @@ public final class SeamlessSwitchController {
     }
 
     public void stop() {
-        handler.removeCallbacks(switchTimeout);
+        if (switchTimeout != null) handler.removeCallbacks(switchTimeout);
         if (state.isSwitching()) state.cancel(state.generation());
         for (int i = 0; i < 2; i++) stopSlot(i);
     }
@@ -175,7 +186,7 @@ public final class SeamlessSwitchController {
     // ---------------- 内部 ----------------
 
     private void cancelPending() {
-        handler.removeCallbacks(switchTimeout);
+        if (switchTimeout != null) handler.removeCallbacks(switchTimeout);
         if (!state.isSwitching()) return;
         int pending = state.pendingSlot();
         int gen = state.generation();
@@ -187,14 +198,29 @@ public final class SeamlessSwitchController {
         views[slot].setVisibility(View.INVISIBLE);
     }
 
-    /** 首帧上屏：这是唯一允许把新台切上来的时机。 */
+    /** 首帧上屏：这是唯一允许把新台切上来的时机（异地源先过缓冲门）。 */
     private void onFirstFrame(int slot) {
-        int gen = state.generation();
+        // 真校验：用该槽位 prepare 时打的 generation 标签，而不是现读当前值。
+        int gen = slots[slot].sessionTag();
         if (!state.canCommit(gen, slot)) {
             Log.d(TAG, "ignore stale first frame slot=" + slot + " gen=" + gen);
             return;
         }
-        handler.removeCallbacks(switchTimeout);
+        if (remoteMode) {
+            long now = SystemClock.elapsedRealtime();
+            if (firstFrameAt == 0L) firstFrameAt = now;
+            long ahead = slots[slot].bufferedAheadMs();
+            if (ahead < REMOTE_BUFFER_GATE_MS
+                    && now - firstFrameAt < REMOTE_GATE_MAX_WAIT_MS) {
+                Log.d(TAG, "remote buffer gate: ahead=" + ahead + "ms, waiting");
+                handler.postDelayed(() -> {
+                    if (slots[slot].sessionTag() == gen) onFirstFrame(slot);
+                }, 500L);
+                return;
+            }
+            firstFrameAt = 0L;
+        }
+        if (switchTimeout != null) handler.removeCallbacks(switchTimeout);
         long firstFrameMs = SystemClock.elapsedRealtime() - pendingPreparedAt;
         long totalMs = SystemClock.elapsedRealtime() - switchRequestedAt;
         int old = SwitchState.otherSlot(slot);
@@ -214,9 +240,13 @@ public final class SeamlessSwitchController {
     }
 
     private void handlePendingFailure(String message, int slot) {
-        int gen = state.generation();
+        int gen = slots[slot].sessionTag();
+        if (!state.canCommit(gen, slot)) {
+            Log.d(TAG, "ignore stale pending failure slot=" + slot + " gen=" + gen);
+            return;
+        }
         if (!state.cancel(gen)) return;
-        handler.removeCallbacks(switchTimeout);
+        if (switchTimeout != null) handler.removeCallbacks(switchTimeout);
         stopSlot(slot);
         Log.w(TAG, "pending switch failed: " + message + " url=" + pendingUrl);
         // 与在播台失败分开回调，否则上层会把还在正常播放的旧台当成故障台。

@@ -3,6 +3,7 @@ package com.ying.iptv;
 import android.Manifest;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Bundle;
@@ -12,6 +13,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.SeekBar;
 import android.widget.TextView;
@@ -23,6 +25,9 @@ import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 
+import com.google.zxing.BarcodeFormat;
+import com.google.zxing.MultiFormatWriter;
+import com.google.zxing.common.BitMatrix;
 import com.google.zxing.integration.android.IntentIntegrator;
 import com.google.zxing.integration.android.IntentResult;
 import com.ying.iptv.data.Prefs;
@@ -59,6 +64,8 @@ public class SettingsActivity extends AppCompatActivity {
     private TextView valueNasConfig;
     @Nullable private EditText scanUrlField;
     @Nullable private EditText scanNameField;
+    @Nullable private AlertDialog editDialog;
+    @Nullable private QrAddServer qrServer;
 
     @Override
     protected void onCreate(@Nullable Bundle savedInstanceState) {
@@ -93,6 +100,10 @@ public class SettingsActivity extends AppCompatActivity {
         findViewById(R.id.row_audio_gain).setOnClickListener(v -> showAudioGainDialog());
         findViewById(R.id.row_aspect_mode).setOnClickListener(v -> showAspectModeDialog());
         findViewById(R.id.row_nas_config).setOnClickListener(v -> showNasConfigDialog());
+        if (BuildConfig.NETWORK_FLAVOR) {
+            // 网络版针对网络源：无 NAS 电影，隐藏 SMB 设置行
+            findViewById(R.id.row_nas_config).setVisibility(View.GONE);
+        }
         findViewById(R.id.row_about).setOnClickListener(v -> showAbout());
 
         findViewById(R.id.row_source).requestFocus();
@@ -412,7 +423,7 @@ public class SettingsActivity extends AppCompatActivity {
         scanButton.setMinWidth(0);
         scanButton.setMinimumWidth(0);
         scanButton.setPadding(dp(12), dp(6), dp(12), dp(6));
-        scanButton.setOnClickListener(v -> startScanWithPermission());
+        scanButton.setOnClickListener(v -> showQrAddDialog(existing));
         urlRow.addView(url);
         urlRow.addView(scanButton);
 
@@ -445,6 +456,7 @@ public class SettingsActivity extends AppCompatActivity {
         };
         dialog.setOnShowListener(d -> dialog.getButton(AlertDialog.BUTTON_POSITIVE)
                 .setOnClickListener(save));
+        editDialog = dialog;
         dialog.setOnDismissListener(d -> {
             scanUrlField = null;
             scanNameField = null;
@@ -455,7 +467,66 @@ public class SettingsActivity extends AppCompatActivity {
         if (existing == null) url.requestFocus();
     }
 
-    // ---------------- 扫码 ----------------
+
+    /** 扫码添加：电视显示二维码，手机扫码打开输入网页提交。 */
+    private void showQrAddDialog(@Nullable Source existing) {
+        int port = BuildConfig.NETWORK_FLAVOR ? 8766 : 8765;
+        final AlertDialog[] holder = new AlertDialog[1];
+        qrServer = new QrAddServer(port, (name, url) -> runOnUiThread(() -> {
+            if (existing == null) prefs.addSource(new Source(name, url));
+            else prefs.updateCurrentSource(new Source(name, url));
+            prefs.setNeedRefresh(true);
+            refreshValues();
+            toast("已添加直播源：" + (name.isEmpty() ? url : name));
+            if (holder[0] != null) holder[0].dismiss();
+            if (editDialog != null) editDialog.dismiss();
+        }));
+        qrServer.start();
+        String url = qrServer.url();
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setGravity(Gravity.CENTER_HORIZONTAL);
+        box.setPadding(dp(24), dp(12), dp(24), dp(8));
+        ImageView qr = new ImageView(this);
+        qr.setImageBitmap(qrBitmap(url, dp(260)));
+        qr.setBackgroundColor(Color.WHITE);
+        qr.setPadding(dp(12), dp(12), dp(12), dp(12));
+        box.addView(qr);
+        TextView hint = new TextView(this);
+        hint.setText("用手机微信扫码，在手机上输入源名称和地址\n" + url);
+        hint.setTextColor(Color.parseColor("#FFF2F5F9"));
+        hint.setGravity(Gravity.CENTER);
+        hint.setPadding(0, dp(12), 0, 0);
+        box.addView(hint);
+
+        AlertDialog d = new AlertDialog.Builder(this, R.style.Dialog_IPTV)
+                .setTitle(R.string.scan_add)
+                .setView(box)
+                .setNegativeButton(R.string.cancel, null)
+                .create();
+        holder[0] = d;
+        d.setOnDismissListener(x -> {
+            if (qrServer != null) qrServer.stop();
+            qrServer = null;
+        });
+        d.show();
+    }
+
+    private Bitmap qrBitmap(String text, int size) {
+        try {
+            BitMatrix m = new MultiFormatWriter().encode(text, BarcodeFormat.QR_CODE, size, size);
+            Bitmap bmp = Bitmap.createBitmap(size, size, Bitmap.Config.RGB_565);
+            for (int x = 0; x < size; x++)
+                for (int y = 0; y < size; y++)
+                    bmp.setPixel(x, y, m.get(x, y) ? Color.BLACK : Color.WHITE);
+            return bmp;
+        } catch (Exception e) {
+            return Bitmap.createBitmap(size, size, Bitmap.Config.RGB_565);
+        }
+    }
+
+    // ---------------- 扫码（旧相机扫码保留） ----------------
 
     private void startScanWithPermission() {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)

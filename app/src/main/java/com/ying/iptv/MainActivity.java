@@ -29,14 +29,17 @@ import com.ying.iptv.data.Playlist;
 import com.ying.iptv.data.PlaylistRepository;
 import com.ying.iptv.data.Prefs;
 import com.ying.iptv.data.Source;
+import com.ying.iptv.data.TvodRepository;
 import com.ying.iptv.nas.NasEntry;
 import com.ying.iptv.nas.SmbConfig;
 import com.ying.iptv.nas.SmbNasBrowser;
 import com.ying.iptv.nas.StrmParser;
 import com.ying.iptv.player.PlayerController;
+import com.ying.iptv.player.SeekPolicy;
 import com.ying.iptv.player.SeamlessSwitchController;
 import com.ying.iptv.ui.ChannelAdapter;
 import com.ying.iptv.ui.GroupAdapter;
+import com.ying.iptv.ui.TvodAdapter;
 import com.ying.iptv.ui.VodAdapter;
 
 import java.text.SimpleDateFormat;
@@ -133,6 +136,41 @@ public class MainActivity extends AppCompatActivity
 
     private ChannelAdapter channelAdapter;
     private GroupAdapter groupAdapter;
+    /** 回看：独立加载的节目单（归一化频道名 -> 节目），不混入直播列表。 */
+    private java.util.Map<String, List<TvodRepository.Program>> tvodByChannel =
+            new java.util.HashMap<>();
+    private View catchupPanel;
+    private TextView catchupTitle, catchupDate;
+    private RecyclerView catchupList;
+    private TvodAdapter tvodAdapter;
+    private Channel catchupChannel;
+    private boolean tvodPlaying;
+    private TvodRepository.Program tvodProgram;
+    /** 回看首帧已提交上屏后才允许 seek，避免 seek 打到旧台播放器上。 */
+    private boolean tvodReady;
+    /** 回看进度条 OSD 与待提交的 seek 目标（连按累加，停顿 600ms 后真正 seek）。 */
+    private View seekOsd;
+    private TextView seekCurrent, seekTotal;
+    private ProgressBar seekBar;
+    private long pendingSeekMs = -1L;
+    private boolean tvodPaused;
+    /** 实际已提交上屏的线路；currentLine 在切台途中会被改写，不能代表在播源。 */
+    private int committedLine = -1;
+    /** 线路来源：自动备源不写成用户首选。 */
+    private static final int ORIGIN_USER = 0, ORIGIN_AUTO = 1;
+    private int lineOrigin = ORIGIN_USER;
+    /** 待切台已试过的线路与是否已降级直连（绕 GOP）。 */
+    private final java.util.Set<Integer> pendingTried = new java.util.HashSet<>();
+    private boolean pendingDirectTried;
+    private boolean bypassGopOnce;
+    private TextView emptyHint;
+    private long centerDownAt;
+    private boolean centerLongHandled;
+    /** 预热串行队列：只执行最新一次，旧请求作废，避免并发预热互相踢频道。 */
+    private final java.util.concurrent.ExecutorService prewarmExec =
+            java.util.concurrent.Executors.newSingleThreadExecutor();
+    private final java.util.concurrent.atomic.AtomicInteger prewarmSeq =
+            new java.util.concurrent.atomic.AtomicInteger();
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final StringBuilder digits = new StringBuilder();
@@ -234,10 +272,20 @@ public class MainActivity extends AppCompatActivity
         vodStatus = findViewById(R.id.vod_status);
         vodBack = findViewById(R.id.vod_back);
         groupPanel = findViewById(R.id.group_panel);
+        catchupPanel = findViewById(R.id.catchup_panel);
+        catchupTitle = findViewById(R.id.catchup_title);
+        catchupDate = findViewById(R.id.catchup_date);
+        catchupList = findViewById(R.id.catchup_list);
+        emptyHint = findViewById(R.id.empty_hint);
+        seekOsd = findViewById(R.id.seek_osd);
+        seekCurrent = findViewById(R.id.seek_current);
+        seekTotal = findViewById(R.id.seek_total);
+        seekBar = findViewById(R.id.seek_bar);
 
         emptyAction.setOnClickListener(v -> openSettings());
         btnSettings.setOnClickListener(v -> openSettings());
         btnVod.setOnClickListener(v -> showVodPanel());
+        if (BuildConfig.NETWORK_FLAVOR) btnVod.setVisibility(View.GONE); // 网络版无 NAS 电影入口
         vodBack.setOnClickListener(v -> {
             if (!nasStack.isEmpty()) navigateUp();
             else showLivePanel();
@@ -269,6 +317,227 @@ public class MainActivity extends AppCompatActivity
         vodList.setLayoutManager(vodGrid);
         vodList.setAdapter(vodAdapter);
         vodList.setItemAnimator(null);
+
+        tvodAdapter = new TvodAdapter(new TvodAdapter.Listener() {
+            @Override public void onLive() {
+                if (catchupChannel != null) {
+                    boolean alreadyLive = !tvodPlaying && current != null
+                            && catchupChannel.key().equals(current.key());
+                    if (!alreadyLive) {
+                        // 直播行播默认（最清晰）源，不播记忆的低清源。
+                        currentLine = catchupChannel.bestLineIndex();
+                        lineOrigin = ORIGIN_USER;
+                        boolean wasTvod = tvodPlaying;
+                        tvodPlaying = false;
+                        tvodProgram = null;
+                        play(catchupChannel, true, wasTvod);
+                    }
+                }
+                hideCatchup();
+                hideOverlay();
+            }
+            @Override public void onProgram(TvodRepository.Program program) {
+                playTvod(program);
+            }
+            @Override public void onPickSource() {
+                if (catchupChannel != null) showLinePicker(catchupChannel);
+            }
+        });
+        catchupList.setLayoutManager(new LinearLayoutManager(this));
+        catchupList.setAdapter(tvodAdapter);
+        catchupList.setItemAnimator(null);
+    }
+
+    private void playTvod(TvodRepository.Program program) {
+        resetSeekOsd();
+        tvodPlaying = true;
+        tvodReady = false;
+        tvodProgram = program;
+        pendingChannel = null;
+        pendingLine = -1;
+        nasPlayingPath = null;
+        controller.setFastFailover(false);
+        controller.play(program.url);
+        String title = program.title == null || program.title.isEmpty() ? "回看" : program.title;
+        setStatus("回看 " + program.channelName + " " + program.start + "-" + program.end
+                + " " + title, true);
+        bannerNumber.setText(current == null ? "" : current.displayNumber());
+        bannerName.setText("回看 " + program.start + "-" + program.end + " " + title
+                + "（返回键回直播）");
+        switchBanner.setVisibility(View.VISIBLE);
+        handler.removeCallbacks(hideBanner);
+        handler.postDelayed(hideBanner, 4000);
+        hideCatchup();
+        hideOverlay();
+    }
+
+    // ---------------- 回看快进/快退 + 进度条 OSD（机顶盒式） ----------------
+
+    private final Runnable commitSeek = () -> {
+        if (pendingSeekMs < 0L || !tvodPlaying || controller == null) return;
+        long target = pendingSeekMs;
+        pendingSeekMs = -1L;
+        controller.player().seekTo(target);
+        android.util.Log.i("TvodSeek", "seekTo=" + target + " dur=" + controller.duration());
+    };
+
+    private final Runnable seekOsdTick = new Runnable() {
+        @Override
+        public void run() {
+            if (seekOsd == null || seekOsd.getVisibility() != View.VISIBLE) return;
+            refreshSeekOsd();
+            handler.postDelayed(this, 500L);
+        }
+    };
+
+    private final Runnable hideSeekOsd = () -> {
+        if (tvodPaused) return; // 暂停时进度条常显，恢复播放后再隐藏
+        if (seekOsd != null) seekOsd.setVisibility(View.GONE);
+        handler.removeCallbacks(seekOsdTick);
+    };
+
+    /** 右键快进 / 左键快退 30 秒，连按累加；OSD 立即更新，停顿 600ms 后真正 seek。 */
+    private void seekTvod(int direction) {
+        if (!tvodReady) {
+            toast("回看加载中…");
+            return;
+        }
+        long base = pendingSeekMs >= 0L ? pendingSeekMs
+                : Math.max(0L, controller.currentPosition());
+        pendingSeekMs = SeekPolicy.target(base, direction, controller.duration());
+        handler.removeCallbacks(commitSeek);
+        handler.postDelayed(commitSeek, 600L);
+        showSeekOsd();
+    }
+
+    /** 确认键/播放暂停键：回看播放/暂停切换。 */
+    private void toggleTvodPause() {
+        if (!tvodReady) {
+            toast("回看加载中…");
+            return;
+        }
+        tvodPaused = !tvodPaused;
+        controller.player().setPlayWhenReady(!tvodPaused);
+        showSeekOsd();
+    }
+
+    private void showSeekOsd() {
+        if (seekOsd == null) return;
+        seekOsd.setVisibility(View.VISIBLE);
+        refreshSeekOsd();
+        handler.removeCallbacks(seekOsdTick);
+        handler.postDelayed(seekOsdTick, 500L);
+        handler.removeCallbacks(hideSeekOsd);
+        handler.postDelayed(hideSeekOsd, 4000L);
+    }
+
+    private void refreshSeekOsd() {
+        if (controller == null) return;
+        long pos = pendingSeekMs >= 0L ? pendingSeekMs
+                : Math.max(0L, controller.currentPosition());
+        long dur = controller.duration();
+        seekCurrent.setText((tvodPaused ? "❚❚ " : "") + SeekPolicy.clock(pos));
+        seekTotal.setText(SeekPolicy.clock(dur));
+        seekBar.setProgress(SeekPolicy.progressPermille(pos, dur));
+    }
+
+    /** 切台/回直播/新回看/失败时清掉进度条与暂停态，绝不带进直播。 */
+    private void resetSeekOsd() {
+        pendingSeekMs = -1L;
+        tvodPaused = false;
+        handler.removeCallbacks(commitSeek);
+        handler.removeCallbacks(seekOsdTick);
+        handler.removeCallbacks(hideSeekOsd);
+        if (seekOsd != null) seekOsd.setVisibility(View.GONE);
+    }
+
+    /** EPG：当前正在播 / 下一节目（tvod 节目单含未来时段）。 */
+    private TvodRepository.Program[] nowNextPrograms(Channel channel) {
+        TvodRepository.Program[] out = new TvodRepository.Program[2];
+        if (channel == null) return out;
+        List<TvodRepository.Program> all =
+                tvodByChannel.get(TvodRepository.normalize(channel.name));
+        if (all == null) return out;
+        String now = new SimpleDateFormat("HH:mm", Locale.getDefault()).format(new Date());
+        for (TvodRepository.Program pr : all) {
+            if (pr.start.compareTo(now) <= 0 && pr.end.compareTo(now) > 0) out[0] = pr;
+            if (pr.start.compareTo(now) > 0 && (out[1] == null
+                    || pr.start.compareTo(out[1].start) < 0)) out[1] = pr;
+        }
+        return out;
+    }
+
+    private String nowProgramText(Channel channel) {
+        TvodRepository.Program[] nn = nowNextPrograms(channel);
+        if (nn[0] == null) return null;
+        String t = nn[0].title == null || nn[0].title.isEmpty() ? "" : nn[0].title;
+        return "正在播 " + nn[0].start + "-" + nn[0].end + (t.isEmpty() ? "" : " " + t);
+    }
+
+    private List<TvodRepository.Program> tvodFor(Channel channel) {
+        if (channel == null) return null;
+        List<TvodRepository.Program> all =
+                tvodByChannel.get(TvodRepository.normalize(channel.name));
+        if (all == null || all.isEmpty()) return null;
+        Date nowDate = new Date();
+        String now = new SimpleDateFormat("HH:mm", Locale.getDefault()).format(nowDate);
+        String today = new SimpleDateFormat("MM-dd", Locale.getDefault()).format(nowDate);
+        List<TvodRepository.Program> past = new ArrayList<>();
+        for (TvodRepository.Program program : all) {
+            // 只比 HH:mm 会把明天凌晨的节目也算成「已播」混进回看表；
+            // 带日期时先比日期：未来日期一律排除，今天再比开始时间。
+            if (program.date != null && !program.date.isEmpty()) {
+                int cmp = program.date.compareTo(today);
+                // 跨年：12 月看到 01-xx 是明年（未来），1 月看到 12-xx 是去年（已播）。
+                if (today.startsWith("12-") && program.date.startsWith("01-")) cmp = 1;
+                if (today.startsWith("01-") && program.date.startsWith("12-")) cmp = -1;
+                if (cmp > 0) continue;
+                if (cmp < 0) { past.add(program); continue; }
+            }
+            if (program.start.compareTo(now) <= 0) past.add(program);
+        }
+        return past.isEmpty() ? null : past;
+    }
+
+    private void showCatchup(Channel channel) {
+        List<TvodRepository.Program> programs = tvodFor(channel);
+        if (programs == null) {
+            toast(channel.name + " 暂无回看节目单");
+            return;
+        }
+        catchupChannel = channel;
+        catchupTitle.setText(channel.displayNumber() + "  " + channel.name + " · 回看");
+        TvodRepository.Program[] nn = nowNextPrograms(channel);
+        StringBuilder dateText = new StringBuilder(
+                new SimpleDateFormat("MM月dd日/EEE", Locale.CHINA).format(new Date())
+                + " · 共 " + programs.size() + " 个可回看节目");
+        if (nn[0] != null) dateText.append(" · ").append(nowProgramText(channel));
+        if (nn[1] != null) dateText.append(" · 下一 ").append(nn[1].start)
+                .append(nn[1].title == null || nn[1].title.isEmpty() ? "" : " " + nn[1].title);
+        catchupDate.setText(dateText.toString());
+        tvodAdapter.setData(programs, channel.hasMultipleLines(), nowProgramText(channel));
+        catchupPanel.setVisibility(View.VISIBLE);
+        catchupList.post(() -> {
+            // 默认焦点在直播行（回看节目上方按时间升序排列）：
+            // 上翻依次是最近到更早的回看节目，下翻回到直播。
+            int target = tvodAdapter.livePosition();
+            RecyclerView.LayoutManager manager = catchupList.getLayoutManager();
+            if (manager instanceof LinearLayoutManager) {
+                int offset = Math.max(0, catchupList.getHeight() * 2 / 3);
+                ((LinearLayoutManager) manager).scrollToPositionWithOffset(target, offset);
+            }
+            catchupList.post(() -> {
+                RecyclerView.ViewHolder holder =
+                        catchupList.findViewHolderForAdapterPosition(target);
+                if (holder != null) holder.itemView.requestFocus();
+                else catchupList.requestFocus();
+            });
+        });
+    }
+
+    private void hideCatchup() {
+        catchupPanel.setVisibility(View.GONE);
+        catchupChannel = null;
     }
 
     // ---------------- 直播源加载 ----------------
@@ -284,6 +553,8 @@ public class MainActivity extends AppCompatActivity
             return;
         }
         loadingPlaylist = true;
+        // 本地/异地分策略：订阅为内网地址走本地小缓冲快切台，公网域名走异地缓冲门。
+        controller.setRemoteMode(isRemoteSource(source.url));
         loadedSourceUrl = source.url;
         emptyPanel.setVisibility(View.GONE);
         setStatus(getString(R.string.loading), true);
@@ -299,6 +570,13 @@ public class MainActivity extends AppCompatActivity
                 loadingPlaylist = false;
                 playlist = result;
                 hideStatus();
+                // 回看独立异步加载：不阻塞直播列表，失败静默无标记
+                if (loadedSourceUrl != null) {
+                    TvodRepository.load(loadedSourceUrl, map -> {
+                        tvodByChannel = map;
+                        channelAdapter.setCatchupNames(map.keySet());
+                    });
+                }
                 refreshGroups();
                 refreshChannelList();
 
@@ -343,26 +621,53 @@ public class MainActivity extends AppCompatActivity
     // ---------------- 播放 ----------------
 
     private void play(Channel channel, boolean showBanner) {
+        play(channel, showBanner, false);
+    }
+
+    private void play(Channel channel, boolean showBanner, boolean force) {
         if (channel == null) return;
+        resetSeekOsd();
+        if (currentLine < 0 || currentLine >= channel.lineCount())
+            currentLine = channel.bestLineIndex();
+        // 已在播同一频道同一源：不重复 prepare（OK 直播行/重复点选不双重切台）。
+        if (!force && !tvodPlaying && nasPlayingPath == null && !playFailed
+                && pendingChannel == null && current != null
+                && channel.key().equals(current.key()) && currentLine == committedLine) {
+            if (showBanner) showSwitchBanner(channel);
+            return;
+        }
+        // 待切的正是同一频道同一源：同样不重复发起。
+        if (!force && pendingChannel != null && channel.key().equals(pendingChannel.key())
+                && currentLine == pendingLine) {
+            if (showBanner) showSwitchBanner(channel);
+            return;
+        }
+        pendingTried.clear();
+        pendingTried.add(currentLine);
+        pendingDirectTried = false;
+        startPending(channel, currentLine, showBanner);
+    }
+
+    private void startPending(Channel channel, int line, boolean showBanner) {
         // M1：current 只代表实际在播频道。切台先记到 pending，首帧提交成功（onReady）
-        // 后才提升为 current；失败/超时时旧台继续播，重试/换线也不会打到错误对象上。
+        // 后才提升为 current；失败时旧台继续播并自动换备用源。
         pendingChannel = channel;
-        if (currentLine < 0 || currentLine >= channel.lineCount()) currentLine = channel.bestLineIndex();
-        pendingLine = currentLine;
+        currentLine = line;
+        pendingLine = line;
+        playFailed = false;
         resetFailoverState();
-        // 多线路频道：首轮失败直接换线；一圈试完后由 onFailed 关掉此标志做完整重试。
         controller.setFastFailover(channel.hasMultipleLines());
-        String url = channel.lineUrl(currentLine);
-        controller.play(url);
-        // updateInfo / 列表选中 / lastUrl 都推迟到提交时执行，避免失败切换污染状态。
+        controller.play(gopUrl(channel.lineUrl(line)));
         setStatus(getString(R.string.loading_channel, channel.name), true);
         if (showBanner && overlay.getVisibility() != View.VISIBLE) showSwitchBanner(channel);
     }
 
     /** 切换到当前频道的指定线路。automatic=true 为故障自动换线，不弹换台横幅。 */
     private void playLine(int line, boolean automatic) {
+        resetSeekOsd();
         if (current == null) return;
         if (line < 0 || line >= current.lineCount()) return;
+        lineOrigin = automatic ? ORIGIN_AUTO : ORIGIN_USER;
         currentLine = line;
         // 同一频道的换线：pendingChannel 就是 current，失败仍按在播台走换线链。
         pendingChannel = current;
@@ -373,7 +678,7 @@ public class MainActivity extends AppCompatActivity
             resetFailoverState();
             controller.setFastFailover(current.hasMultipleLines());
         }
-        String url = current.lineUrl(line);
+        String url = gopUrl(current.lineUrl(line));
         controller.play(url);
         updateInfo(current);
         channelAdapter.setSelected(current.number);
@@ -396,10 +701,49 @@ public class MainActivity extends AppCompatActivity
         handler.removeCallbacks(resetFailover);
     }
 
+    /** 订阅 URL 是否异地源：内网/回环/.local 为本地，其余公网为异地。 */
+    static boolean isRemoteSource(String url) {
+        if (url == null) return false;
+        try {
+            String host = new java.net.URI(url).getHost();
+            if (host == null) return false;
+            host = host.toLowerCase(java.util.Locale.ROOT);
+            if (host.equals("localhost") || host.endsWith(".local")) return false;
+            if (host.startsWith("192.168.") || host.startsWith("10.")
+                    || host.startsWith("127.") || host.startsWith("169.254.")) return false;
+            if (host.startsWith("172.")) {
+                String[] parts = host.split("\\.");
+                if (parts.length == 4) {
+                    int second = Integer.parseInt(parts[1]);
+                    if (second >= 16 && second <= 31) return false;
+                }
+            }
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private boolean remoteSource() {
+        Source s = prefs.currentSource();
+        return s != null && isRemoteSource(s.url);
+    }
+
     /** 先按全局记忆的清晰度选档，再在同档线路里恢复该频道上次稳定源。 */
     private int preferredLineFor(Channel channel) {
         int selected = channel.lineForQuality(prefs.getPreferredQuality());
         ChannelQuality selectedQuality = channel.lineQuality(selected);
+        // 异地源央视频降级优先于稳定线记忆：旧记忆若停在央视频线，
+        // 否则每次切台仍先试缓冲余量近乎为零的央视频线，降级形同虚设。
+        if (remoteSource() && isYangshipinLine(channel, selected)) {
+            for (int i = 0; i < channel.lineCount(); i++) {
+                if (channel.lineQuality(i) == selectedQuality
+                        && !isYangshipinLine(channel, i)) {
+                    selected = i;
+                    break;
+                }
+            }
+        }
         Integer session = stableLines.get(channel.key());
         if (session != null && session >= 0 && session < channel.lineCount()
                 && channel.lineQuality(session) == selectedQuality) {
@@ -413,13 +757,81 @@ public class MainActivity extends AppCompatActivity
         return selected;
     }
 
+    private static boolean isYangshipinLine(Channel channel, int line) {
+        String label = channel.lineLabel(line);
+        String url = channel.lineUrl(line);
+        return (label != null && label.contains("央视频"))
+                || (url != null && url.contains("ysp-"));
+    }
+
+    /** 本地电信源走 GOP 缓存代理 8084（首帧关键帧起推）；异地源不变。 */
+    private String gopUrl(String url) {
+        if (url == null) return null;
+        if (bypassGopOnce) {
+            bypassGopOnce = false;
+            return url; // 降级直连 8081，绕开故障的 GOP 缓存
+        }
+        if (url.contains(":8081/rtp/")) {
+            return url.replace(":8081/rtp/", ":8084/rtp/");
+        }
+        return url;
+    }
+
+    private final Runnable narrowPrewarm = () -> prewarmAdjacent(1);
+
+    /** 按列表顺序以当前频道为中心预热相邻频道 GOP 缓存。 */
+    private void prewarmAdjacent(int radius) {
+        if (playlist == null || current == null) return;
+        int index = playlist.channels.indexOf(current);
+        if (index < 0) return;
+        StringBuilder list = new StringBuilder();
+        for (int i = Math.max(0, index - radius);
+             i <= Math.min(playlist.size() - 1, index + radius); i++) {
+            Channel c = playlist.channels.get(i);
+            String url = c.lineUrl(preferredLineFor(c));
+            if (url == null || !url.contains(":8081/rtp/") && !url.contains(":8084/rtp/")) continue;
+            int at = url.indexOf("/rtp/");
+            if (at < 0) continue;
+            if (list.length() > 0) list.append(",");
+            try { list.append(java.net.URLEncoder.encode(url.substring(at), "UTF-8")); }
+            catch (Exception ignored) { list.append(url.substring(at)); }
+        }
+        if (list.length() == 0) return;
+        String host = null;
+        for (int i = Math.max(0, index - radius); i <= Math.min(playlist.size() - 1, index + radius) && host == null; i++) {
+            String u = playlist.channels.get(i).lineUrl(preferredLineFor(playlist.channels.get(i)));
+            if (u != null && u.contains(":808")) {
+                try { host = new java.net.URL(u).getHost(); } catch (Exception ignored) {}
+            }
+        }
+        if (host == null) return;
+        String api = "http://" + host + ":8084/prewarm?list=" + list;
+        final int seq = prewarmSeq.incrementAndGet();
+        prewarmExec.execute(() -> {
+            if (seq != prewarmSeq.get()) return; // 只跑最新一次预热
+            try {
+                java.net.HttpURLConnection conn =
+                        (java.net.HttpURLConnection) new java.net.URL(api).openConnection();
+                conn.setConnectTimeout(3000);
+                conn.setReadTimeout(3000);
+                conn.getResponseCode();
+                conn.disconnect();
+            } catch (Exception ignored) {
+            }
+        });
+    }
+
     private void switchChannel(int delta) {
         if (playlist == null || playlist.isEmpty()) return;
-        int index = current == null ? -1 : playlist.channels.indexOf(current);
+        // 快速连切以待切频道为基准累加，否则首帧提交前连按都算到同一台、丢键。
+        Channel base = pendingChannel != null ? pendingChannel : current;
+        int index = base == null ? -1 : playlist.channels.indexOf(base);
         if (index < 0) index = 0;
         int next = (index + delta + playlist.size()) % playlist.size();
         Channel nextChannel = playlist.channels.get(next);
-        // 记住每个频道上次稳定播放的线路，避免每次换台都回到可能较差的首条线路
+        tvodPlaying = false;
+        tvodProgram = null;
+        lineOrigin = ORIGIN_USER;
         currentLine = preferredLineFor(nextChannel);
         play(nextChannel, true);
     }
@@ -431,20 +843,30 @@ public class MainActivity extends AppCompatActivity
             current = pendingChannel;
             currentLine = pendingLine >= 0 && pendingLine < current.lineCount()
                     ? pendingLine : current.bestLineIndex();
+            committedLine = currentLine;
             pendingChannel = null;
             pendingLine = -1;
+            pendingTried.clear();
             prefs.setLastUrl(current.lineUrl(currentLine));
             updateInfo(current);
             channelAdapter.setSelected(current.number);
         }
         handler.removeCallbacks(hideFailureHint);
+        if (tvodPlaying) tvodReady = true;
+        if (!tvodPlaying && nasPlayingPath == null) {
+            prewarmAdjacent(2);
+            handler.removeCallbacks(narrowPrewarm);
+            handler.postDelayed(narrowPrewarm, 120000L);
+        }
         playFailed = false;
         lineFallbackStart = -1;
         // NAS 影片不走直播换线记忆；只清状态，进度由定时器记录。
-        if (nasPlayingPath == null && current != null) {
-            // 记住该频道这次稳定播放的线路，下次换回它时直接使用。
+        if (nasPlayingPath == null && current != null && !tvodPlaying) {
             stableLines.put(current.key(), currentLine);
-            prefs.setPreferredLine(current.key(), currentLine);
+            // 自动切换的备源只记本会话，不写成用户首选，避免下次默认播低清备源。
+            if (lineOrigin != ORIGIN_AUTO) {
+                prefs.setPreferredLine(current.key(), currentLine);
+            }
         }
         // 只有稳定播放一段时间才复位换线额度；抖动源短暂 READY 不重置，
         // 否则会形成「就绪 → 断流 → 换线」的无限循环。
@@ -455,6 +877,8 @@ public class MainActivity extends AppCompatActivity
 
     @Override
     public void onBuffering() {
+        // seek 引起的缓冲不弹状态条，进度条 OSD 已在显示。
+        if (pendingSeekMs >= 0L) return;
         if (!playFailed && current != null) setStatus("缓冲中…", true);
     }
 
@@ -469,6 +893,14 @@ public class MainActivity extends AppCompatActivity
         // 在播台失败：尚未提交的切换已作废，避免旧请求稍后又把别的频道切上来。
         pendingChannel = null;
         pendingLine = -1;
+        if (tvodPlaying) {
+            resetSeekOsd();
+            tvodPlaying = false;
+            tvodReady = false;
+            toast("回看播放失败：" + message);
+            setStatus("回看播放失败：" + message, false);
+            return;
+        }
         if (nasPlayingPath != null) {
             // 本地影片失败时明确提示，不假装能播，也不触发直播换线。
             toast(getString(R.string.vod_play_failed, message));
@@ -502,8 +934,19 @@ public class MainActivity extends AppCompatActivity
             lineFallbackStart = -1;
             finalRetryUsed = true;
             controller.setFastFailover(false);
+            bypassGopOnce = true; // 最后一搏绕开 GOP 直连
             playLine(start, true);
             setStatus(getString(R.string.retrying_manual), true);
+            return;
+        }
+        // 单源频道卡死/失败：先降级绕 GOP 直连一次（CCTV9 等单源无兜底的补位）。
+        if (current != null && !finalRetryUsed
+                && current.lineUrl(currentLine) != null
+                && current.lineUrl(currentLine).contains(":8081/rtp/")) {
+            finalRetryUsed = true;
+            bypassGopOnce = true;
+            setStatus("正在切换直连源…", true);
+            playLine(currentLine, true);
             return;
         }
         playFailed = true;
@@ -515,12 +958,35 @@ public class MainActivity extends AppCompatActivity
     public void onPendingFailed(String message) {
         // 待切台失败但旧台仍在正常播：不能走换线/重试，也不能置 playFailed，
         // 否则会出现"画面正常却提示播放失败、按 OK 反而重启旧台"。
-        if (current != null && pendingChannel != null && pendingChannel != current) {
+        if (pendingChannel != null && (current == null || pendingChannel != current)) {
+            Channel target = pendingChannel;
+            // 待切失败自动换备用源：逐条试未试过的线路，全失败再绕 GOP 直连一次。
+            for (int i = 1; i <= target.lineCount(); i++) {
+                int next = (pendingLine + i) % target.lineCount();
+                if (!pendingTried.contains(next)) {
+                    pendingTried.add(next);
+                    lineOrigin = ORIGIN_AUTO;
+                    setStatus("正在切换备用源 " + (next + 1) + "/" + target.lineCount() + "…", true);
+                    startPending(target, next, true);
+                    return;
+                }
+            }
+            String firstUrl = target.lineUrl(target.bestLineIndex());
+            if (!pendingDirectTried && firstUrl != null
+                    && firstUrl.contains(":8081/rtp/")) {
+                pendingDirectTried = true;
+                lineOrigin = ORIGIN_AUTO;
+                bypassGopOnce = true;
+                setStatus("正在切换直连源…", true);
+                startPending(target, target.bestLineIndex(), true);
+                return;
+            }
             pendingChannel = null;
             pendingLine = -1;
+            pendingTried.clear();
             playFailed = false;
             handler.removeCallbacks(resetFailover);
-            setStatus(message, false);
+            setStatus(target.name + " 打开失败（" + message + "），已保持当前频道", false);
             handler.removeCallbacks(hideFailureHint);
             handler.postDelayed(hideFailureHint, 3000L);
             return;
@@ -574,7 +1040,12 @@ public class MainActivity extends AppCompatActivity
             if (label != null) group = group + " · " + label;
         }
         Source source = prefs.currentSource();
-        infoGroup.setText(source != null ? group + " · " + source.displayName() : group);
+        String nowText = tvodPlaying && tvodProgram != null
+                ? "回看 " + tvodProgram.start + "-" + tvodProgram.end + " "
+                        + (tvodProgram.title == null ? "" : tvodProgram.title)
+                : nowProgramText(channel);
+        infoGroup.setText((source != null ? group + " · " + source.displayName() : group)
+                + (nowText == null ? "" : " · " + nowText));
         infoClock.setText(new SimpleDateFormat("HH:mm", Locale.getDefault()).format(new Date()));
         btnSource.setVisibility(channel.hasMultipleLines() ? View.VISIBLE : View.GONE);
     }
@@ -586,7 +1057,8 @@ public class MainActivity extends AppCompatActivity
             String label = channel.lineDisplayLabel(currentLine);
             if (label != null) name = name + " · " + label;
         }
-        bannerName.setText(name);
+        String nowText = nowProgramText(channel);
+        bannerName.setText(nowText == null ? name : name + " · " + nowText);
         switchBanner.setVisibility(View.VISIBLE);
         handler.removeCallbacks(hideBanner);
         handler.postDelayed(hideBanner, 2600);
@@ -633,6 +1105,7 @@ public class MainActivity extends AppCompatActivity
     }
 
     private void hideOverlay() {
+        hideCatchup();
         overlay.setVisibility(View.GONE);
         channelList.clearFocus();
         groupList.clearFocus();
@@ -904,10 +1377,10 @@ public class MainActivity extends AppCompatActivity
         entries.add(new GroupAdapter.Entry(null, getString(R.string.all_channels), playlist.size()));
         entries.add(new GroupAdapter.Entry(GROUP_FAVORITES, getString(R.string.favorites), favorites().size()));
         for (String group : playlist.groups) {
-            entries.add(new GroupAdapter.Entry(group, group, playlist.byGroup(group).size()));
+            entries.add(new GroupAdapter.Entry(group, "未分组".equals(group) ? "本地" : group, playlist.byGroup(group).size()));
         }
         if (playlist.hasUngrouped) {
-            entries.add(new GroupAdapter.Entry(GROUP_UNGROUPED, getString(R.string.ungrouped), ungrouped().size()));
+            entries.add(new GroupAdapter.Entry(GROUP_UNGROUPED, "本地", ungrouped().size()));
         }
         groupAdapter.setData(entries, selectedGroup);
     }
@@ -924,10 +1397,20 @@ public class MainActivity extends AppCompatActivity
         String title;
         if (selectedGroup == null) title = getString(R.string.all_channels);
         else if (GROUP_FAVORITES.equals(selectedGroup)) title = getString(R.string.favorites);
-        else if (GROUP_UNGROUPED.equals(selectedGroup)) title = getString(R.string.ungrouped);
+        else if (GROUP_UNGROUPED.equals(selectedGroup)) title = "本地";
         else title = selectedGroup;
         listTitle.setText(title);
         listCount.setText(getString(R.string.channel_count, channels.size()));
+        if (emptyHint != null) {
+            if (channels.isEmpty()) {
+                emptyHint.setText(GROUP_FAVORITES.equals(selectedGroup)
+                        ? "暂无收藏\n在频道卡片上长按 OK 即可加入收藏"
+                        : "该分类暂无频道");
+                emptyHint.setVisibility(View.VISIBLE);
+            } else {
+                emptyHint.setVisibility(View.GONE);
+            }
+        }
     }
 
     private List<Channel> channelsForGroup(String group) {
@@ -959,30 +1442,58 @@ public class MainActivity extends AppCompatActivity
 
     @Override
     public void onClick(Channel channel) {
-        if (channel.hasMultipleLines()) {
-            showLinePicker(channel);
+        // 确认键进入频道：默认播放当前直播节目；有回看时同时展开面板，
+        // 焦点在直播行，上翻选回看、下翻回直播。无回看直接播直播关列表。
+        if (tvodFor(channel) != null) {
+            if (tvodPlaying || current == null || !channel.key().equals(current.key())) {
+                currentLine = tvodPlaying ? channel.bestLineIndex() : preferredLineFor(channel);
+                lineOrigin = ORIGIN_USER;
+                boolean wasTvod = tvodPlaying;
+                tvodPlaying = false;
+                tvodProgram = null;
+                play(channel, false, wasTvod);
+            }
+            showCatchup(channel);
             return;
         }
-        currentLine = 0;
-        play(channel, false);
+        currentLine = preferredLineFor(channel);
+        lineOrigin = ORIGIN_USER;
+        boolean wasTvod2 = tvodPlaying;
+        tvodPlaying = false;
+        tvodProgram = null;
+        play(channel, false, wasTvod2);
         hideOverlay();
     }
 
     /** 多线路频道：弹出源列表供选择（标题为频道名），记住用户选的清晰度。 */
     private void showLinePicker(Channel channel) {
+        int playing = current != null && channel.key().equals(current.key())
+                && committedLine >= 0 ? committedLine : -1;
         CharSequence[] labels = new CharSequence[channel.lineCount()];
-        for (int i = 0; i < labels.length; i++) labels[i] = channel.lineDisplayLabel(i);
-        new AlertDialog.Builder(this)
+        for (int i = 0; i < labels.length; i++) {
+            labels[i] = (i == playing ? "● 当前源 · " : "○ ") + channel.lineDisplayLabel(i);
+        }
+        AlertDialog dialog = new AlertDialog.Builder(this)
                 .setTitle(channel.name + " · 选择源")
-                .setItems(labels, (dialog, which) -> {
+                .setSingleChoiceItems(labels, playing, (d, which) -> {
+                    d.dismiss();
+                    if (which == playing && !tvodPlaying) { hideOverlay(); return; }
                     currentLine = which;
+                    lineOrigin = ORIGIN_USER;
                     ChannelQuality quality = channel.lineQuality(which);
                     if (quality != ChannelQuality.UNKNOWN) prefs.setPreferredQuality(quality);
-                    play(channel, false);
+                    boolean wasTvod = tvodPlaying;
+                    tvodPlaying = false;
+                    tvodProgram = null;
+                    play(channel, true, wasTvod);
                     hideOverlay();
                 })
                 .setNegativeButton(R.string.cancel, null)
                 .show();
+        if (playing >= 0 && dialog.getListView() != null) {
+            dialog.getListView().setSelection(playing);
+            dialog.getListView().requestFocus();
+        }
     }
 
     @Override
@@ -1000,6 +1511,8 @@ public class MainActivity extends AppCompatActivity
         channelList.post(() -> {
             RecyclerView.ViewHolder holder = channelList.findViewHolderForAdapterPosition(0);
             if (holder != null) holder.itemView.requestFocus();
+            else if (emptyHint != null && emptyHint.getVisibility() == View.VISIBLE)
+                emptyHint.requestFocus();
             else channelList.requestFocus();
         });
     }
@@ -1008,11 +1521,89 @@ public class MainActivity extends AppCompatActivity
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
+        int keyCode = event.getKeyCode();
+        boolean centerKey = keyCode == KeyEvent.KEYCODE_DPAD_CENTER
+                || keyCode == KeyEvent.KEYCODE_ENTER
+                || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER;
+        // 列表态长按 OK = 收藏：遥控器长按只发 repeat DOWN + 一次 UP，
+        // 必须自己识别并吞掉 UP，否则会被当成普通 OK 点选频道。
+        if (centerKey && overlay.getVisibility() == View.VISIBLE
+                && catchupPanel.getVisibility() != View.VISIBLE) {
+            if (event.getAction() == KeyEvent.ACTION_DOWN) {
+                if (event.getRepeatCount() == 0) {
+                    centerDownAt = SystemClock.elapsedRealtime();
+                    centerLongHandled = false;
+                } else if (!centerLongHandled
+                        && SystemClock.elapsedRealtime() - centerDownAt > 600
+                        && channelAdapter.focusedChannel() != null) {
+                    centerLongHandled = true;
+                    onLongClick(channelAdapter.focusedChannel());
+                    return true;
+                } else if (centerLongHandled) {
+                    return true;
+                }
+            } else if (event.getAction() == KeyEvent.ACTION_UP) {
+                if (centerLongHandled) {
+                    centerLongHandled = false;
+                    return true;
+                }
+                // 有些遥控器/蓝牙键盘长按不发 repeat DOWN，只有一对 DOWN/UP：
+                // 按住时长判定长按并吞掉 UP，否则会被当普通 OK 打开回看面板，
+                // 收藏永远加不上（2026-12-09 电视回归实测）。
+                if (centerDownAt > 0
+                        && SystemClock.elapsedRealtime() - centerDownAt > 600
+                        && channelAdapter.focusedChannel() != null) {
+                    centerDownAt = 0;
+                    onLongClick(channelAdapter.focusedChannel());
+                    return true;
+                }
+                centerDownAt = 0;
+            }
+        }
+        // 长按上下/频道键连续换台：repeat 也算一次（以待切频道累加，不丢键）。
+        if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() > 0
+                && overlay.getVisibility() != View.VISIBLE) {
+            // 回看长按左右键连续快退/快进（每 repeat 30 秒累加）。
+            if (tvodPlaying && keyCode == KeyEvent.KEYCODE_DPAD_LEFT) {
+                seekTvod(-1);
+                return true;
+            }
+            if (tvodPlaying && keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                seekTvod(1);
+                return true;
+            }
+            if (keyCode == KeyEvent.KEYCODE_DPAD_UP
+                    || keyCode == KeyEvent.KEYCODE_CHANNEL_DOWN
+                    || keyCode == KeyEvent.KEYCODE_MEDIA_PREVIOUS) {
+                switchChannel(-1);
+                return true;
+            }
+            if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN
+                    || keyCode == KeyEvent.KEYCODE_CHANNEL_UP
+                    || keyCode == KeyEvent.KEYCODE_MEDIA_NEXT) {
+                switchChannel(1);
+                return true;
+            }
+        }
         if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
             int code = event.getKeyCode();
             boolean overlayShown = overlay.getVisibility() == View.VISIBLE;
 
+            // 回看面板打开时左右键不许把焦点漏到下面的频道网格/分类栏
+            // （面板还开着、焦点却在底下，确认键行为随之错乱，回归实测）。
+            // 上下翻节目、确认播放、返回关闭，左右无动作。
+            if (catchupPanel.getVisibility() == View.VISIBLE
+                    && (code == KeyEvent.KEYCODE_DPAD_LEFT
+                    || code == KeyEvent.KEYCODE_DPAD_RIGHT)) {
+                return true;
+            }
+
             if (code == KeyEvent.KEYCODE_BACK) {
+                if (catchupPanel.getVisibility() == View.VISIBLE) {
+                    hideCatchup();
+                    focusCurrentChannel();
+                    return true;
+                }
                 if (overlayShown) {
                     // NAS 栏目内先逐级返回目录，回到根目录后再返回直播列表。
                     if (vodMode) {
@@ -1023,6 +1614,15 @@ public class MainActivity extends AppCompatActivity
                 }
                 if (infoBar.getVisibility() == View.VISIBLE) {
                     infoBar.setVisibility(View.GONE);
+                    return true;
+                }
+                if (tvodPlaying && current != null) {
+                    // 回看全屏 Back：回直播（默认源），不是退出应用。
+                    tvodPlaying = false;
+                    tvodProgram = null;
+                    currentLine = current.bestLineIndex();
+                    lineOrigin = ORIGIN_USER;
+                    play(current, true, true);
                     return true;
                 }
                 long now = System.currentTimeMillis();
@@ -1071,7 +1671,9 @@ public class MainActivity extends AppCompatActivity
                 case KeyEvent.KEYCODE_ENTER:
                 case KeyEvent.KEYCODE_NUMPAD_ENTER:
                     if (!overlayShown) {
-                        if (playFailed) {
+                        if (tvodPlaying && !playFailed) {
+                            toggleTvodPause();
+                        } else if (playFailed) {
                             playFailed = false;
                             if (current != null && current.hasMultipleLines()) {
                                 // 失败态按 OK：先换下一条线路，比反复重试同一条死链有效。
@@ -1087,13 +1689,45 @@ public class MainActivity extends AppCompatActivity
                     }
                     break;
                 case KeyEvent.KEYCODE_DPAD_RIGHT:
+                    // 回看全屏右键=快进 30 秒；直播右键行为不变（打开频道列表）。
+                    if (!overlayShown && tvodPlaying) {
+                        seekTvod(1);
+                        return true;
+                    }
                     // 播放态右键同样可打开频道列表：失败态 OK 用于重试时，列表入口仍可用。
                     if (!overlayShown) {
                         showOverlay();
                         return true;
                     }
+                    // 列表态右键：正常向右移动频道选择，不劫持进回看；
+                    // 回看由确认键进入频道后上翻选择。
+                    break;
+                case KeyEvent.KEYCODE_MEDIA_FAST_FORWARD:
+                    if (!overlayShown && tvodPlaying) {
+                        seekTvod(1);
+                        return true;
+                    }
+                    break;
+                case KeyEvent.KEYCODE_MEDIA_REWIND:
+                    if (!overlayShown && tvodPlaying) {
+                        seekTvod(-1);
+                        return true;
+                    }
+                    break;
+                case KeyEvent.KEYCODE_MEDIA_PLAY:
+                case KeyEvent.KEYCODE_MEDIA_PAUSE:
+                case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
+                    if (!overlayShown && tvodPlaying) {
+                        toggleTvodPause();
+                        return true;
+                    }
                     break;
                 case KeyEvent.KEYCODE_DPAD_LEFT:
+                    // 回看全屏左键=快退 30 秒；直播左键行为不变（循环切源）。
+                    if (!overlayShown && tvodPlaying) {
+                        seekTvod(-1);
+                        return true;
+                    }
                     // 播放态左键：多线路频道切换到下一条线路；单线路不做任何事。
                     if (!overlayShown) {
                         if (current != null && current.hasMultipleLines()) {
@@ -1110,7 +1744,9 @@ public class MainActivity extends AppCompatActivity
                     break;
             }
 
-            if (!overlayShown && code == KeyEvent.KEYCODE_0
+            // 0 键选源仅限尚未输入数字时；已输入数字（如先按 1 再按 0 跳 010）
+            // 时 0 必须是频道号的一部分，否则含 0 的频道号永远跳不过去。
+            if (!overlayShown && code == KeyEvent.KEYCODE_0 && digits.length() == 0
                     && current != null && current.hasMultipleLines()) {
                 showLinePicker(current);
                 return true;
@@ -1155,6 +1791,7 @@ public class MainActivity extends AppCompatActivity
         super.onStop();
         // 半透明设置页在前台时（少数 ROM 也会回调 onStop）不要停播放；
         // 按 HOME 整体退到后台时 SettingsActivity 也不可见，仍照常停播省流量。
+        resetSeekOsd();
         if (!isFinishing() && !SettingsActivity.isVisible()) controller.stop();
     }
 
@@ -1202,6 +1839,7 @@ public class MainActivity extends AppCompatActivity
         if (prefs != null && prefsListener != null) {
             prefs.unregisterChangeListener(prefsListener);
         }
+        prewarmExec.shutdownNow();
         if (controller != null) controller.release();
         super.onDestroy();
     }

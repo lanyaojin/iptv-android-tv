@@ -25,7 +25,8 @@ public class Channel {
 
         public String displayLabel() {
             String qualityLabel = quality == ChannelQuality.UNKNOWN ? "默认" : quality.label;
-            if (label == null || label.isEmpty() || label.matches("线路\\d+")) {
+            if (label == null || label.isEmpty() || label.matches("线路\\d+")
+                    || label.equals(qualityLabel)) {
                 return qualityLabel;
             }
             return qualityLabel + " · " + label;

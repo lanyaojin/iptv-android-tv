@@ -11,8 +11,8 @@ public class StrmParserTest {
 
     @Test
     public void parsesSingleUrlLine() {
-        assertEquals("http://192.168.6.2:8080/movie.mkv",
-                StrmParser.parseUrl("http://192.168.6.2:8080/movie.mkv\n"));
+        assertEquals("http://192.168.1.2:8080/movie.mkv",
+                StrmParser.parseUrl("http://192.168.1.2:8080/movie.mkv\n"));
     }
 
     @Test

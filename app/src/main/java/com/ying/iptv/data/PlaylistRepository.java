@@ -93,6 +93,7 @@ public final class PlaylistRepository {
         });
     }
 
+
     /** 读取同源 admin 后台的「关键字自动分组规则」；失败返回 null。 */
     private static String fetchGroupRules(String playlistUrl) {
         HttpURLConnection conn = null;
@@ -181,7 +182,7 @@ public final class PlaylistRepository {
     }
 
     private static File cacheFile(Context context, String url) {
-        return new File(context.getCacheDir(), "playlist_" + md5(url) + ".m3u");
+        return new File(context.getCacheDir(), "playlist_v116_" + md5(url) + ".m3u");
     }
 
     private static String md5(String text) {

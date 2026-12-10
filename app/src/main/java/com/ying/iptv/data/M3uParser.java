@@ -74,8 +74,15 @@ public final class M3uParser {
                 String name = (pendingName == null || pendingName.isEmpty())
                         ? "频道 " + (channels.size() + 1)
                         : pendingName;
-                Channel.Line source = new Channel.Line(pendingGroup, line,
-                        ChannelQuality.fromName(name));
+                // 清晰度可能写在频道名后缀（CCTV1HD），也可能只写在 group-title
+                // （本地电信源 group-title="HD"/"SD"，频道名同为 CCTV7）。
+                // 只看频道名会让两条线都成 UNKNOWN：bestLineIndex 退化为首条、
+                // 清晰度记忆失效、旧的 SD 稳定线会一直压过 HD 默认源。
+                ChannelQuality quality = ChannelQuality.fromName(name);
+                if (quality == ChannelQuality.UNKNOWN) {
+                    quality = ChannelQuality.fromName(pendingGroup);
+                }
+                Channel.Line source = new Channel.Line(pendingGroup, line, quality);
                 channels.add(new Channel(channels.size() + 1, name,
                         java.util.Collections.singletonList(source),
                         pendingGroup, pendingLogo, pendingTvgId));
@@ -117,14 +124,9 @@ public final class M3uParser {
      * 合并后重编号，保证 number 从 1 起连续。
      */
     private static List<Channel> mergeDuplicates(List<Channel> channels) {
-        // 先收集带清晰度后缀的基名。CCTV1 与 CCTV1HD 因而按 base:CCTV1 归并；
-        // 完全相同名称但没有质量后缀时，仍保留原来的 tvg-id 优先规则。
+        // 只按完全相同名称归并。CCTV1 与 CCTV1HD 是两个独立频道，不归并；
+        // 两个同名 CCTV1（标清/高清源）才归并为一个频道、0 键切源。
         java.util.Set<String> qualityBases = new java.util.HashSet<>();
-        for (Channel c : channels) {
-            if (c.lineQuality(0) != ChannelQuality.UNKNOWN) {
-                qualityBases.add(ChannelQuality.normalizeBaseKey(c.name));
-            }
-        }
 
         List<Channel> merged = new ArrayList<>();
         java.util.LinkedHashMap<String, Integer> indexByKey = new java.util.LinkedHashMap<>();

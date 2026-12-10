@@ -314,6 +314,25 @@ public class M3uParserTest {
     }
 
     @Test
+    public void qualityFromGroupTitleWhenNameHasNoSuffix() {
+        // 1.2.0 回归：本地电信源同名频道靠 group-title 区分 HD/SD，
+        // SD 在前时默认源也必须选 HD，且标签不重复成「HD · HD」。
+        String text = "#EXTM3U\n"
+                + "#EXTINF:-1 group-title=\"SD\",CCTV7\nhttp://h/cctv7-sd\n"
+                + "#EXTINF:-1 group-title=\"HD\",CCTV7\nhttp://h/cctv7-hd\n";
+        Playlist p = M3uParser.parse(text);
+        assertEquals(1, p.size());
+        Channel c = p.channels.get(0);
+        assertEquals(2, c.lineCount());
+        assertEquals(com.ying.iptv.data.ChannelQuality.SD, c.lineQuality(0));
+        assertEquals(com.ying.iptv.data.ChannelQuality.HD, c.lineQuality(1));
+        assertEquals(1, c.bestLineIndex());
+        assertEquals(1, c.lineForQuality(com.ying.iptv.data.ChannelQuality.HD));
+        assertEquals("HD", c.lineDisplayLabel(1));
+        assertEquals("SD", c.lineDisplayLabel(0));
+    }
+
+    @Test
     public void fourKOutranksHdRegardlessOfSourceOrder() {
         String text = "#EXTM3U\n"
                 + "#EXTINF:-1,CCTV16HD\nhttp://h/16-hd\n"
