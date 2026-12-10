@@ -10,7 +10,9 @@ import android.widget.TextView;
 import androidx.annotation.NonNull;
 import androidx.recyclerview.widget.RecyclerView;
 
+import com.ying.iptv.BuildConfig;
 import com.ying.iptv.R;
+import com.ying.iptv.data.LogoResolver;
 import com.ying.iptv.data.Channel;
 import com.ying.iptv.data.TvodRepository;
 
@@ -99,7 +101,13 @@ public class ChannelAdapter extends RecyclerView.Adapter<ChannelAdapter.VH> {
         boolean playing = channel.number == selectedNumber;
         holder.name.setTextColor(playing ? Color.parseColor("#FF3EA6FF") : Color.parseColor("#FFF2F5F9"));
         holder.number.setTextColor(playing ? Color.parseColor("#FF3EA6FF") : Color.parseColor("#FF6B7787"));
-        ImageLoader.load(holder.logo, channel.logo);
+        // 网络版源站 logo 自带深色底：优先电信透明台标，无匹配回退源站。
+        if (BuildConfig.NETWORK_FLAVOR) {
+            ImageLoader.load(holder.logo,
+                    LogoResolver.telecomLogoUrl(channel.name), channel.logo);
+        } else {
+            ImageLoader.load(holder.logo, channel.logo);
+        }
 
         holder.itemView.setOnClickListener(v -> {
             if (listener != null) listener.onClick(channel);

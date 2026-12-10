@@ -11,13 +11,10 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Properties;
+
+import android.util.Log;
 
 import jcifs.CIFSContext;
-import jcifs.config.PropertyConfiguration;
-import jcifs.context.BaseContext;
-import jcifs.context.CIFSContextWrapper;
-import jcifs.smb.NtlmPasswordAuthenticator;
 import jcifs.smb.SmbFile;
 
 /** jcifs-ng 实现的 SMB 浏览。所有调用都在后台线程执行；离开 NAS 栏目需 close() 释放会话。 */
@@ -29,23 +26,7 @@ public final class SmbNasBrowser implements NasBrowser, Closeable {
 
     public SmbNasBrowser(SmbConfig config) throws IOException {
         this.config = config;
-        try {
-            Properties props = new Properties();
-            props.setProperty("jcifs.smb.client.minVersion", "SMB210");
-            props.setProperty("jcifs.smb.client.maxVersion", "SMB311");
-            props.setProperty("jcifs.smb.client.responseTimeout", "15000");
-            props.setProperty("jcifs.smb.client.connTimeout", "10000");
-            props.setProperty("jcifs.smb.client.soTimeout", "20000");
-            // 目录列出时使用 DFS 之外的普通共享
-            props.setProperty("jcifs.smb.client.dfs.disabled", "true");
-            PropertyConfiguration pc = new PropertyConfiguration(props);
-            BaseContext base = new BaseContext(pc);
-            NtlmPasswordAuthenticator auth = new NtlmPasswordAuthenticator(
-                    config.domain, config.user, config.pass);
-            this.context = new CIFSContextWrapper(base.withCredentials(auth));
-        } catch (Exception e) {
-            throw new IOException("SMB 初始化失败: " + e.getMessage(), e);
-        }
+        this.context = SmbContexts.create(config, 15000);
     }
 
     /** 关闭账号会话；可重复调用。 */
@@ -74,7 +55,8 @@ public final class SmbNasBrowser implements NasBrowser, Closeable {
         try {
             children = dir.listFiles();
         } catch (Exception e) {
-            throw new IOException("列出目录失败：" + e.getMessage(), e);
+            Log.e("SmbNas", "列出目录失败 " + config.displayPath() + "/" + path, e);
+            throw new IOException("列出目录失败：" + SmbContexts.describe(e), e);
         }
         List<NasEntry> out = new ArrayList<>();
         Map<String, String> imageByBase = new HashMap<>();

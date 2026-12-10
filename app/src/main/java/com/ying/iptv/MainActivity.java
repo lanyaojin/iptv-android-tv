@@ -311,6 +311,7 @@ public class MainActivity extends AppCompatActivity
         btnSettings.setNextFocusLeftId(R.id.channel_list);
 
         // NAS 媒体库网格：文件夹进入下一级，影片/STRM 打开播放详情。
+        com.ying.iptv.ui.PosterLoader.init(this);
         vodAdapter = new VodAdapter(this::onNasEntryClick);
         vodAdapter.setResumeLookup(entry -> prefs.getNasPosition(nasKey(entry)));
         GridLayoutManager vodGrid = new GridLayoutManager(this, 4);
@@ -783,8 +784,8 @@ public class MainActivity extends AppCompatActivity
             bypassGopOnce = false;
             return url; // 降级直连 8081，绕开故障的 GOP 缓存
         }
-        if (url.contains(":8081/rtp/")) {
-            return url.replace(":8081/rtp/", ":8084/rtp/");
+        if (url.contains("192.168.6.2:8081/rtp/")) {
+            return url.replace("192.168.6.2:8081/rtp/", "192.168.6.2:8084/rtp/");
         }
         return url;
     }
@@ -802,7 +803,7 @@ public class MainActivity extends AppCompatActivity
              i <= Math.min(playlist.size() - 1, index + radius); i++) {
             Channel c = playlist.channels.get(i);
             String url = c.lineUrl(preferredLineFor(c));
-            if (url == null || !url.contains(":8081/rtp/") && !url.contains(":8084/rtp/")) continue;
+            if (url == null || !url.contains("192.168.6.2:808")) continue;
             int at = url.indexOf("/rtp/");
             if (at < 0) continue;
             if (list.length() > 0) list.append(",");
@@ -810,15 +811,7 @@ public class MainActivity extends AppCompatActivity
             catch (Exception ignored) { list.append(url.substring(at)); }
         }
         if (list.length() == 0) return;
-        String host = null;
-        for (int i = Math.max(0, index - radius); i <= Math.min(playlist.size() - 1, index + radius) && host == null; i++) {
-            String u = playlist.channels.get(i).lineUrl(preferredLineFor(playlist.channels.get(i)));
-            if (u != null && u.contains(":808")) {
-                try { host = new java.net.URL(u).getHost(); } catch (Exception ignored) {}
-            }
-        }
-        if (host == null) return;
-        String api = "http://" + host + ":8084/prewarm?list=" + list;
+        String api = "http://192.168.6.2:8084/prewarm?list=" + list;
         final int seq = prewarmSeq.incrementAndGet();
         prewarmExec.execute(() -> {
             if (seq != prewarmSeq.get()) return; // 只跑最新一次预热
@@ -955,7 +948,7 @@ public class MainActivity extends AppCompatActivity
         // 单源频道卡死/失败：先降级绕 GOP 直连一次（CCTV9 等单源无兜底的补位）。
         if (current != null && !finalRetryUsed
                 && current.lineUrl(currentLine) != null
-                && current.lineUrl(currentLine).contains(":8081/rtp/")) {
+                && current.lineUrl(currentLine).contains("192.168.6.2:8081/rtp/")) {
             finalRetryUsed = true;
             bypassGopOnce = true;
             setStatus("正在切换直连源…", true);
@@ -986,7 +979,7 @@ public class MainActivity extends AppCompatActivity
             }
             String firstUrl = target.lineUrl(target.bestLineIndex());
             if (!pendingDirectTried && firstUrl != null
-                    && firstUrl.contains(":8081/rtp/")) {
+                    && firstUrl.contains("192.168.6.2:8081/rtp/")) {
                 pendingDirectTried = true;
                 lineOrigin = ORIGIN_AUTO;
                 bypassGopOnce = true;
@@ -1469,6 +1462,12 @@ public class MainActivity extends AppCompatActivity
             showCatchup(channel);
             return;
         }
+        // 无回看但多源：确认先出源选择（选源后播放并关列表，取消回列表）；
+        // 单源直接进。回看频道已在回看面板内提供选源行，不走这里。
+        if (channel.hasMultipleLines()) {
+            showLinePicker(channel);
+            return;
+        }
         currentLine = preferredLineFor(channel);
         lineOrigin = ORIGIN_USER;
         boolean wasTvod2 = tvodPlaying;
@@ -1486,9 +1485,11 @@ public class MainActivity extends AppCompatActivity
         for (int i = 0; i < labels.length; i++) {
             labels[i] = (i == playing ? "● 当前源 · " : "○ ") + channel.lineDisplayLabel(i);
         }
+        // 未在播该频道时默认选中记忆/最清晰源，确认键直接播该源，也可上下改选。
+        int checked = playing >= 0 ? playing : preferredLineFor(channel);
         AlertDialog dialog = new AlertDialog.Builder(this)
                 .setTitle(channel.name + " · 选择源")
-                .setSingleChoiceItems(labels, playing, (d, which) -> {
+                .setSingleChoiceItems(labels, checked, (d, which) -> {
                     d.dismiss();
                     if (which == playing && !tvodPlaying) { hideOverlay(); return; }
                     currentLine = which;
@@ -1503,8 +1504,8 @@ public class MainActivity extends AppCompatActivity
                 })
                 .setNegativeButton(R.string.cancel, null)
                 .show();
-        if (playing >= 0 && dialog.getListView() != null) {
-            dialog.getListView().setSelection(playing);
+        if (dialog.getListView() != null) {
+            dialog.getListView().setSelection(checked);
             dialog.getListView().requestFocus();
         }
     }

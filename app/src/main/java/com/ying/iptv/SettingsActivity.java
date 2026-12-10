@@ -164,7 +164,8 @@ public class SettingsActivity extends AppCompatActivity {
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(24), dp(12), dp(24), dp(8));
 
-        EditText host = nasField(getString(R.string.nas_host), current.host);
+        EditText host = nasField(getString(R.string.nas_host),
+                current.host.isEmpty() ? "" : current.host + ":445");
         EditText share = nasField(getString(R.string.nas_share), current.share);
         EditText path = nasField(getString(R.string.nas_path), current.path);
         EditText user = nasField(getString(R.string.nas_user), current.user);

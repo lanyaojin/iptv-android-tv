@@ -28,12 +28,36 @@ public final class SmbConfig {
 
     public SmbConfig(String host, String share, String path,
                      String user, String pass, String domain) {
-        this.host = host == null ? "" : host.trim();
+        this.host = normalizeHost(host);
         this.share = share == null ? "" : share.trim();
         this.path = normalizePath(path);
         this.user = user == null ? "" : user.trim();
         this.pass = pass == null ? "" : pass;
         this.domain = domain == null ? "" : domain.trim();
+    }
+
+    /**
+     * 地址只保留主机名/IP：用户容易把飞牛 Web 端口（4566）或 smb:// 前缀、
+     * 路径一起填进来，jcifs 按 host:port 解析会坏。SMB 固定 445，端口一律剥离。
+     */
+    public static String normalizeHost(String host) {
+        if (host == null) return "";
+        String h = host.trim().replace('\\', '/');
+        int scheme = h.indexOf("://");
+        if (scheme >= 0) h = h.substring(scheme + 3);
+        int slash = h.indexOf('/');
+        if (slash >= 0) h = h.substring(0, slash);
+        int at = h.lastIndexOf('@');
+        if (at >= 0) h = h.substring(at + 1);
+        // IPv6 字面量 [::1]:445 只剥括号外的端口；普通 host:port 直接剥端口。
+        if (h.startsWith("[")) {
+            int close = h.indexOf(']');
+            if (close > 0) h = h.substring(1, close);
+        } else {
+            int colon = h.indexOf(':');
+            if (colon >= 0) h = h.substring(0, colon);
+        }
+        return h.trim();
     }
 
     /** 目录规范成「不以 / 开头、不以 / 结尾」；根目录为空串。 */
@@ -65,7 +89,7 @@ public final class SmbConfig {
     }
 
     public String displayPath() {
-        StringBuilder sb = new StringBuilder("//").append(host).append('/').append(share);
+        StringBuilder sb = new StringBuilder("//").append(host).append(":445/").append(share);
         if (!path.isEmpty()) sb.append('/').append(path);
         return sb.toString();
     }

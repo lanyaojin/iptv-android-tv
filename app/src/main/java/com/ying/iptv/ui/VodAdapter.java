@@ -81,7 +81,9 @@ public class VodAdapter extends RecyclerView.Adapter<VodAdapter.VH> {
         if (hasPoster) {
             PosterLoader.load(holder.poster, browser, item.posterPath);
         } else {
-            holder.poster.setImageDrawable(null);
+            // NAS 无 poster/nfo（实测全库只有 .strm）：按片名在线刮削，
+            // 文件夹卡片（影片单位）同样刮；集数文件用上级片名无从得知时按自身标题。
+            PosterLoader.loadScraped(holder.poster, holder.placeholder, scrapeTitle(item));
         }
 
         long resume = resumeLookup == null ? 0L : resumeLookup.positionOf(item);
@@ -101,6 +103,16 @@ public class VodAdapter extends RecyclerView.Adapter<VodAdapter.VH> {
         holder.itemView.setOnClickListener(v -> {
             if (listener != null) listener.onNasClick(item);
         });
+    }
+
+    private static String scrapeTitle(NasEntry item) {
+        String title = item.title == null ? "" : item.title.trim();
+        // 第01集/HD中字 这类集数与版本名刮不到对图，直接跳过。
+        if (title.matches("第\\d+集") || title.matches("\\d{4}-\\d{2}-\\d{2}")
+                || title.contains("中字") || title.contains("国语") || title.contains("粤语")) {
+            return "";
+        }
+        return title;
     }
 
     private static String metaOf(NasEntry item) {

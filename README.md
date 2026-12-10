@@ -11,7 +11,7 @@
 | 定位 | 本地组播源：GOP 缓存快切、相邻频道预热、回看、NAS 电影；隐藏低码率占位频道 | 公网聚合源：默认咪咕线（流畅），央视频作手动可选高清源；缓冲门、线路降级/换线 |
 | 构建 | `:app:assembleTelecomRelease` | `:app:assembleNetworkRelease` |
 
-版本 1.2.7（versionCode 28），minSdk 21 / targetSdk 34 / compileSdk 35。
+版本 1.2.8（versionCode 29），minSdk 21 / targetSdk 34 / compileSdk 35。
 
 ## 功能
 
@@ -22,6 +22,7 @@
 - 画面：比例四档、亮度补偿、色彩范围（BT.709 limited/full）
 - 添加源：手动输入，或电视显示二维码、手机扫码打开输入网页提交
 - NAS 电影（电信TV）：SMB 浏览、海报墙、.strm 播放、断点续播
+- 1.2.8：双 App 图标缩小居中留白（仿 YouTube 横排）；修复 SMB 初始化失败（UTF-8 OEM 编码、空域传 null、保留 BouncyCastle/slf4j 原名，异常带类名与 cause 链）；无回看的多源频道确认键先出源选择、单源直接进；网络TV 优先按频道名映射透明台标库（`-PlogoBaseUrl=` 注入），无匹配回退源站 logo
 
 ## 构建
 
@@ -32,7 +33,7 @@
   -PtelecomSourceUrl=<你的M3U地址> \
   -PsmbHost=<NAS地址> -PsmbShare=<共享名> -PsmbPath=<目录> \
   -PsmbUser=<账号> -PsmbPass=<密码>
-./gradlew :app:assembleNetworkRelease -PnetworkSourceUrl=<你的M3U地址>
+./gradlew :app:assembleNetworkRelease -PnetworkSourceUrl=<你的M3U地址> -PlogoBaseUrl=<透明台标库地址/>
 ```
 
 不带参数时默认源与 SMB 预填均为空，首次启动在 App 内手动添加即可；SMB 预填仅作本机未填写时的回退，App 内填写优先。

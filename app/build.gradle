@@ -26,8 +26,8 @@ android {
         applicationId "com.ying.iptv"
         minSdk 21
         targetSdk 34
-        versionCode 28
-        versionName "1.2.7"
+        versionCode 29
+        versionName "1.2.8"
         buildConfigField "String", "DEFAULT_SOURCE_URL", defaultSourceLiteral
         buildConfigField "String", "DEFAULT_SOURCE_NAME", '"本地电信"'
         buildConfigField "boolean", "NETWORK_FLAVOR", "false"
@@ -36,6 +36,7 @@ android {
         buildConfigField "String", "SMB_PATH", '""'
         buildConfigField "String", "SMB_USER", '""'
         buildConfigField "String", "SMB_PASS", '""'
+        buildConfigField "String", "LOGO_BASE_URL", '""'
     }
 
     flavorDimensions "source"
@@ -59,6 +60,8 @@ android {
             buildConfigField "String", "DEFAULT_SOURCE_URL", lit(networkSource)
             buildConfigField "String", "DEFAULT_SOURCE_NAME", '"网络源"'
             buildConfigField "boolean", "NETWORK_FLAVOR", "true"
+            // 透明台标库地址（网络版优先映射）；不带 -PlogoBaseUrl 时为空、只用源站 logo。
+            buildConfigField "String", "LOGO_BASE_URL", lit((project.findProperty('logoBaseUrl') ?: '').toString())
         }
     }
 

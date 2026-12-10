@@ -21,3 +21,15 @@
 
 # 保留注解与内部类
 -keepattributes *Annotation*, InnerClasses, Signature, EnclosingMethod
+
+# jcifs-ng 依赖 BouncyCastle（NTLM 的 MD4、SPNEGO 的 ASN.1）与 slf4j：
+# BC Provider 以类名字符串注册算法，R8 改名/裁剪会令 MD4 等算法找不到实现；
+# slf4j 按固定类名找 StaticLoggerBinder。两者必须整包保留原名。
+-keep class org.bouncycastle.** { *; }
+-keep class org.slf4j.** { *; }
+-dontwarn org.bouncycastle.**
+-dontwarn org.slf4j.**
+# jcifs 的 Kerberos/servlet 类在 Android 上不存在，NTLM 路径不会加载，仅消警告
+-dontwarn javax.security.auth.**
+-dontwarn org.ietf.jgss.**
+-dontwarn javax.servlet.**

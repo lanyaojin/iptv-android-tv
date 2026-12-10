@@ -11,13 +11,8 @@ import androidx.media3.datasource.TransferListener;
 
 import java.io.Closeable;
 import java.io.IOException;
-import java.util.Properties;
 
 import jcifs.CIFSContext;
-import jcifs.config.PropertyConfiguration;
-import jcifs.context.BaseContext;
-import jcifs.context.CIFSContextWrapper;
-import jcifs.smb.NtlmPasswordAuthenticator;
 import jcifs.smb.SmbRandomAccessFile;
 
 /**
@@ -75,7 +70,7 @@ public final class SmbDataSource implements DataSource {
             throw e;
         } catch (Exception e) {
             closeQuietly();
-            throw new IOException("SMB 打开失败: " + e.getMessage(), e);
+            throw new IOException("SMB 打开失败: " + SmbContexts.describe(e), e);
         }
     }
 
@@ -93,7 +88,7 @@ public final class SmbDataSource implements DataSource {
             if (listener != null) listener.onBytesTransferred(this, dataSpec, true, read);
             return read;
         } catch (Exception e) {
-            throw new IOException("SMB 读取失败: " + e.getMessage(), e);
+            throw new IOException("SMB 读取失败: " + SmbContexts.describe(e), e);
         }
     }
 
@@ -135,19 +130,9 @@ public final class SmbDataSource implements DataSource {
 
         public Factory(SmbConfig config) {
             try {
-                Properties props = new Properties();
-                props.setProperty("jcifs.smb.client.minVersion", "SMB210");
-                props.setProperty("jcifs.smb.client.maxVersion", "SMB311");
-                props.setProperty("jcifs.smb.client.responseTimeout", "30000");
-                props.setProperty("jcifs.smb.client.connTimeout", "10000");
-                props.setProperty("jcifs.smb.client.soTimeout", "30000");
-                props.setProperty("jcifs.smb.client.dfs.disabled", "true");
-                BaseContext base = new BaseContext(new PropertyConfiguration(props));
-                NtlmPasswordAuthenticator auth = new NtlmPasswordAuthenticator(
-                        config.domain, config.user, config.pass);
-                this.context = new CIFSContextWrapper(base.withCredentials(auth));
-            } catch (Exception e) {
-                throw new IllegalStateException("SMB 初始化失败: " + e.getMessage(), e);
+                this.context = SmbContexts.create(config, 30000);
+            } catch (IOException e) {
+                throw new IllegalStateException(e.getMessage(), e);
             }
         }
 
