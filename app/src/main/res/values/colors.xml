@@ -3,8 +3,8 @@
     <color name="bg">#FF0B0F14</color>
     <color name="panel">#F2171D26</color>
     <color name="panel_solid">#FF171D26</color>
-    <color name="card">#D11E2530</color>
-    <color name="card_focus">#E62B3646</color>
+    <color name="card">#591E2530</color>
+    <color name="card_focus">#802B3646</color>
     <color name="accent">#FF3EA6FF</color>
     <color name="text_primary">#FFF2F5F9</color>
     <color name="text_secondary">#FF9AA7B8</color>
@@ -12,7 +12,7 @@
     <color name="divider">#FF2A3341</color>
     <color name="badge">#FF0F1620</color>
     <!-- 半透明界面：频道分类遮罩 / 设置页遮罩 / 可读面板 -->
-    <color name="overlay_scrim">#C7070A0E</color>
+    <color name="overlay_scrim">#85070A0E</color>
     <color name="settings_scrim">#80070A0E</color>
-    <color name="panel_translucent">#E6171D26</color>
+    <color name="panel_translucent">#CC171D26</color>
 </resources>

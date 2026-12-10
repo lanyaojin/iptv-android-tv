@@ -3,6 +3,8 @@ package com.ying.iptv.nas;
 import android.content.Context;
 import android.content.SharedPreferences;
 
+import com.ying.iptv.BuildConfig;
+
 /**
  * SMB 连接配置：地址、共享名、目录、账号密码。
  * 密码只保存在本机 SharedPreferences，不写日志、不上报、不硬编码到构建里。
@@ -75,13 +77,19 @@ public final class SmbConfig {
     public static SmbConfig load(Context context) {
         SharedPreferences sp = context.getApplicationContext()
                 .getSharedPreferences(FILE, Context.MODE_PRIVATE);
+        // 本机未填时回退构建注入的预填（电信版 NAS 电影免手动输入）；
+        // 仓库构建不带参数时 BuildConfig 为空占位，不含任何真实地址/密码。
         return new SmbConfig(
-                sp.getString(KEY_HOST, ""),
-                sp.getString(KEY_SHARE, ""),
-                sp.getString(KEY_PATH, ""),
-                sp.getString(KEY_USER, ""),
-                sp.getString(KEY_PASS, ""),
+                firstNonEmpty(sp.getString(KEY_HOST, ""), BuildConfig.SMB_HOST),
+                firstNonEmpty(sp.getString(KEY_SHARE, ""), BuildConfig.SMB_SHARE),
+                firstNonEmpty(sp.getString(KEY_PATH, ""), BuildConfig.SMB_PATH),
+                firstNonEmpty(sp.getString(KEY_USER, ""), BuildConfig.SMB_USER),
+                firstNonEmpty(sp.getString(KEY_PASS, ""), BuildConfig.SMB_PASS),
                 sp.getString(KEY_DOMAIN, ""));
+    }
+
+    private static String firstNonEmpty(String a, String b) {
+        return a != null && !a.isEmpty() ? a : (b == null ? "" : b);
     }
 
     public static void save(Context context, SmbConfig config) {

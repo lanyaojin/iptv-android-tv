@@ -10,10 +10,13 @@ if (localFile.exists()) localFile.withInputStream { localProps.load(it) }
 // 公开仓库与公开 APK 不带此参数，因此不含任何私有地址。
 //   ./gradlew :app:assembleRelease -PdefaultSourceUrl=<你的M3U地址>
 def defaultSource = (project.findProperty('defaultSourceUrl') ?: '').toString()
-def telecomSource = (project.findProperty('telecomSourceUrl') ?: '').toString()
+def telecomSource = (project.findProperty('telecomSourceUrl') ?: defaultSource).toString()
 def networkSource = (project.findProperty('networkSourceUrl') ?: '').toString()
 def lit = { String v -> '"' + v.replace('\\', '\\\\').replace('"', '\\"') + '"' }
-def defaultSourceLiteral = '"' + defaultSource.replace('\\', '\\\\').replace('"', '\\"') + '"'
+def defaultSourceLiteral = lit(defaultSource)
+// NAS SMB 预填（电信版）：全部走构建参数注入，仓库只留占位符/空默认。
+//   -PsmbHost=... -PsmbShare=... -PsmbPath=... -PsmbUser=... -PsmbPass=...
+def smbLiteral = { name -> lit((project.findProperty(name) ?: '').toString()) }
 
 android {
     namespace 'com.ying.iptv'
@@ -23,11 +26,16 @@ android {
         applicationId "com.ying.iptv"
         minSdk 21
         targetSdk 34
-        versionCode 26
-        versionName "1.2.5"
+        versionCode 28
+        versionName "1.2.7"
         buildConfigField "String", "DEFAULT_SOURCE_URL", defaultSourceLiteral
         buildConfigField "String", "DEFAULT_SOURCE_NAME", '"本地电信"'
         buildConfigField "boolean", "NETWORK_FLAVOR", "false"
+        buildConfigField "String", "SMB_HOST", '""'
+        buildConfigField "String", "SMB_SHARE", '""'
+        buildConfigField "String", "SMB_PATH", '""'
+        buildConfigField "String", "SMB_USER", '""'
+        buildConfigField "String", "SMB_PASS", '""'
     }
 
     flavorDimensions "source"
@@ -38,13 +46,18 @@ android {
             buildConfigField "String", "DEFAULT_SOURCE_URL", lit(telecomSource)
             buildConfigField "String", "DEFAULT_SOURCE_NAME", '"本地电信"'
             buildConfigField "boolean", "NETWORK_FLAVOR", "false"
+            buildConfigField "String", "SMB_HOST", smbLiteral('smbHost')
+            buildConfigField "String", "SMB_SHARE", smbLiteral('smbShare')
+            buildConfigField "String", "SMB_PATH", smbLiteral('smbPath')
+            buildConfigField "String", "SMB_USER", smbLiteral('smbUser')
+            buildConfigField "String", "SMB_PASS", smbLiteral('smbPass')
         }
         network {
             dimension "source"
             applicationId "com.ying.iptv.network"
             versionNameSuffix "-net"
             buildConfigField "String", "DEFAULT_SOURCE_URL", lit(networkSource)
-            buildConfigField "String", "DEFAULT_SOURCE_NAME", '"网络源1905"'
+            buildConfigField "String", "DEFAULT_SOURCE_NAME", '"网络源"'
             buildConfigField "boolean", "NETWORK_FLAVOR", "true"
         }
     }

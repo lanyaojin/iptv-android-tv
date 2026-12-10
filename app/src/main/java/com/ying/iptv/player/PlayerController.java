@@ -28,6 +28,8 @@ import androidx.media3.exoplayer.source.ProgressiveMediaSource;
 import androidx.media3.ui.AspectRatioFrameLayout;
 import androidx.media3.ui.PlayerView;
 
+import com.ying.iptv.BuildConfig;
+
 import com.ying.iptv.nas.SmbConfig;
 import com.ying.iptv.nas.SmbDataSource;
 
@@ -169,9 +171,15 @@ public class PlayerController implements Player.Listener {
         // 起播门槛保持 500ms 不动（上一轮电视实测换台已 <2s，不回退速度）；
         // 播放中断流恢复门槛从 1000ms 提到 2000ms，只作用于播放中的再缓冲，
         // 用 1 秒余量消除轻微卡顿。min/max 仍为 15s/30s，慢速频道可继续多缓冲。
+        // 网络版央视频约15Mbps、分片约4秒且直播窗仅约4片，清单刷新也慢；
+        // 加大缓冲目标与再缓冲门槛吸收抖动（手动选央视频时流畅优先）。
+        // 电信版保持原参数，快切不受影响。
         DefaultLoadControl loadControl = new DefaultLoadControl.Builder()
-                .setBufferDurationsMs(15000, 30000,
-                        BUFFER_FOR_PLAYBACK_MS, BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS)
+                .setBufferDurationsMs(
+                        BuildConfig.NETWORK_FLAVOR ? 30000 : 15000,
+                        BuildConfig.NETWORK_FLAVOR ? 60000 : 30000,
+                        BuildConfig.NETWORK_FLAVOR ? 1500 : BUFFER_FOR_PLAYBACK_MS,
+                        BuildConfig.NETWORK_FLAVOR ? 5000 : BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS)
                 .build();
         // 上一轮用 PREFER 让 FFmpeg 排在 MediaCodec 之前，H.264/HEVC 也走软解，
         // 是电视上轻微卡顿的主要来源。改为 ON：核心硬件解码器优先，FFmpeg 只在
@@ -548,7 +556,15 @@ public class PlayerController implements Player.Listener {
     }
 
     private MediaSource buildSource(String address) {
-        MediaItem item = MediaItem.fromUri(address);
+        MediaItem item = BuildConfig.NETWORK_FLAVOR
+                ? new MediaItem.Builder().setUri(address)
+                        .setLiveConfiguration(new MediaItem.LiveConfiguration.Builder()
+                                .setTargetOffsetMs(12000)
+                                .setMinOffsetMs(8000)
+                                .setMaxOffsetMs(30000)
+                                .build())
+                        .build()
+                : MediaItem.fromUri(address);
         DataSource.Factory sourceFactory = dataSourceFactory(address);
         if (!isSmb(address) && looksLikeHls(address)) {
             HlsMediaSource.Factory factory = new HlsMediaSource.Factory(sourceFactory);

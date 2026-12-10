@@ -554,7 +554,7 @@ public class MainActivity extends AppCompatActivity
         }
         loadingPlaylist = true;
         // 本地/异地分策略：订阅为内网地址走本地小缓冲快切台，公网域名走异地缓冲门。
-        controller.setRemoteMode(isRemoteSource(source.url));
+        controller.setRemoteMode(BuildConfig.NETWORK_FLAVOR && isRemoteSource(source.url)); // 缓冲门仅网络版，电信版快切优先
         loadedSourceUrl = source.url;
         emptyPanel.setVisibility(View.GONE);
         setStatus(getString(R.string.loading), true);
@@ -568,10 +568,18 @@ public class MainActivity extends AppCompatActivity
             @Override
             public void onSuccess(Playlist result, boolean fromCache) {
                 loadingPlaylist = false;
+                // 电信版隐藏低码率占位频道（名称以「低码率」开头），不显示不占号。
+                if (!BuildConfig.NETWORK_FLAVOR) {
+                    java.util.List<Channel> kept = new java.util.ArrayList<>();
+                    for (Channel c : result.channels) {
+                        if (c.name == null || !c.name.startsWith("低码率")) kept.add(c);
+                    }
+                    result = new Playlist(kept);
+                }
                 playlist = result;
                 hideStatus();
                 // 回看独立异步加载：不阻塞直播列表，失败静默无标记
-                if (loadedSourceUrl != null) {
+                if (!BuildConfig.NETWORK_FLAVOR && loadedSourceUrl != null) { // 回看仅电信版
                     TvodRepository.load(loadedSourceUrl, map -> {
                         tvodByChannel = map;
                         channelAdapter.setCatchupNames(map.keySet());
@@ -744,14 +752,18 @@ public class MainActivity extends AppCompatActivity
                 }
             }
         }
+        // 定版：网络版默认咪咕（流畅），央视频只作手动可选高清源。
+        // 稳定线记忆也不能把默认拉回央视频，否则降级形同虚设。
         Integer session = stableLines.get(channel.key());
         if (session != null && session >= 0 && session < channel.lineCount()
-                && channel.lineQuality(session) == selectedQuality) {
+                && channel.lineQuality(session) == selectedQuality
+                && !(remoteSource() && isYangshipinLine(channel, session))) {
             return session;
         }
         int saved = prefs.getPreferredLine(channel.key());
         if (saved >= 0 && saved < channel.lineCount()
-                && channel.lineQuality(saved) == selectedQuality) {
+                && channel.lineQuality(saved) == selectedQuality
+                && !(remoteSource() && isYangshipinLine(channel, saved))) {
             return saved;
         }
         return selected;
@@ -781,6 +793,7 @@ public class MainActivity extends AppCompatActivity
 
     /** 按列表顺序以当前频道为中心预热相邻频道 GOP 缓存。 */
     private void prewarmAdjacent(int radius) {
+        if (BuildConfig.NETWORK_FLAVOR) return; // GOP预热仅电信版
         if (playlist == null || current == null) return;
         int index = playlist.channels.indexOf(current);
         if (index < 0) return;
