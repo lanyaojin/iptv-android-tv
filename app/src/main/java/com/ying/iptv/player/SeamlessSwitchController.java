@@ -82,6 +82,7 @@ public final class SeamlessSwitchController {
     /** 异地源策略开关：只影响缓冲门与切换超时，本地源保持小缓冲快切台。 */
     public void setRemoteMode(boolean remote) {
         remoteMode = remote;
+        for (PlayerController slot : slots) slot.setRemoteLiveOffset(remote);
     }
 
     public void setAspectMode(int mode) {
@@ -140,6 +141,9 @@ public final class SeamlessSwitchController {
         pendingPreparedAt = switchRequestedAt;
         pendingUrl = address;
         views[pending].setVisibility(View.VISIBLE); // 叠在旧画面之下，不黑屏
+        // 网络版：旧台冻结暂停释放带宽。双台同下时央视频15Mbps+旧台会挤爆隧道，
+        // 影视单播放器切台即停旧台、全带宽给新台，这是其流畅的关键之一。
+        if (remoteMode) slots[state.activeSlot()].pauseForSwitch();
         final int gen = state.generation();
         Log.d(TAG, "prepare pending slot=" + pending + " gen=" + gen
                 + " while slot=" + state.activeSlot() + " keeps playing: " + address);
@@ -149,6 +153,7 @@ public final class SeamlessSwitchController {
             if (!state.canCommit(gen, pending)) return;
             if (!state.cancel(gen)) return;
             stopSlot(pending);
+            if (remoteMode) slots[state.activeSlot()].resumeAfterSwitch();
             Log.w(TAG, "switch timeout gen=" + gen + ", old channel kept");
             if (listener != null) listener.onPendingFailed("新频道打开超时");
         };
@@ -206,20 +211,7 @@ public final class SeamlessSwitchController {
             Log.d(TAG, "ignore stale first frame slot=" + slot + " gen=" + gen);
             return;
         }
-        if (remoteMode) {
-            long now = SystemClock.elapsedRealtime();
-            if (firstFrameAt == 0L) firstFrameAt = now;
-            long ahead = slots[slot].bufferedAheadMs();
-            if (ahead < REMOTE_BUFFER_GATE_MS
-                    && now - firstFrameAt < REMOTE_GATE_MAX_WAIT_MS) {
-                Log.d(TAG, "remote buffer gate: ahead=" + ahead + "ms, waiting");
-                handler.postDelayed(() -> {
-                    if (slots[slot].sessionTag() == gen) onFirstFrame(slot);
-                }, 500L);
-                return;
-            }
-            firstFrameAt = 0L;
-        }
+        // 网络版不再叠加缓冲门：首帧即提交，起播缓冲由 LoadControl(2.5s) 把关，与影视一致。
         if (switchTimeout != null) handler.removeCallbacks(switchTimeout);
         long firstFrameMs = SystemClock.elapsedRealtime() - pendingPreparedAt;
         long totalMs = SystemClock.elapsedRealtime() - switchRequestedAt;
@@ -248,6 +240,7 @@ public final class SeamlessSwitchController {
         if (!state.cancel(gen)) return;
         if (switchTimeout != null) handler.removeCallbacks(switchTimeout);
         stopSlot(slot);
+        if (remoteMode) slots[state.activeSlot()].resumeAfterSwitch();
         Log.w(TAG, "pending switch failed: " + message + " url=" + pendingUrl);
         // 与在播台失败分开回调，否则上层会把还在正常播放的旧台当成故障台。
         if (listener != null) listener.onPendingFailed(message);

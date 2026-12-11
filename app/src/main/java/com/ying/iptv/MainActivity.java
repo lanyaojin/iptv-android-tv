@@ -284,8 +284,7 @@ public class MainActivity extends AppCompatActivity
 
         emptyAction.setOnClickListener(v -> openSettings());
         btnSettings.setOnClickListener(v -> openSettings());
-        btnVod.setOnClickListener(v -> showVodPanel());
-        if (BuildConfig.NETWORK_FLAVOR) btnVod.setVisibility(View.GONE); // 网络版无 NAS 电影入口
+        btnVod.setVisibility(View.GONE); // NAS 电影功能已移除；VOD 接口占位保留给机顶盒资源
         vodBack.setOnClickListener(v -> {
             if (!nasStack.isEmpty()) navigateUp();
             else showLivePanel();
@@ -560,6 +559,7 @@ public class MainActivity extends AppCompatActivity
         emptyPanel.setVisibility(View.GONE);
         setStatus(getString(R.string.loading), true);
 
+        final String requestedUrl = source.url;
         PlaylistRepository.load(this, source.url, force, new PlaylistRepository.Callback() {
             @Override
             public void onLoading(boolean fromNetwork) {
@@ -568,6 +568,7 @@ public class MainActivity extends AppCompatActivity
 
             @Override
             public void onSuccess(Playlist result, boolean fromCache) {
+                if (!requestedUrl.equals(loadedSourceUrl)) return; // 已切源，旧回调作废
                 loadingPlaylist = false;
                 // 电信版隐藏低码率占位频道（名称以「低码率」开头），不显示不占号。
                 if (!BuildConfig.NETWORK_FLAVOR) {
@@ -577,10 +578,17 @@ public class MainActivity extends AppCompatActivity
                     }
                     result = new Playlist(kept);
                 }
+                // 双源融合第二次回送：记住正在播/待切的线路地址，换成融合后
+                // 的频道对象但绝不重启播放，电信主力画面无感。
+                String playingUrl = current != null && committedLine >= 0
+                        ? current.lineUrl(committedLine) : null;
+                String pendingUrl = pendingChannel != null && pendingLine >= 0
+                        ? pendingChannel.lineUrl(pendingLine) : null;
                 playlist = result;
                 hideStatus();
                 // 回看独立异步加载：不阻塞直播列表，失败静默无标记
-                if (!BuildConfig.NETWORK_FLAVOR && loadedSourceUrl != null) { // 回看仅电信版
+                if (!BuildConfig.NETWORK_FLAVOR && loadedSourceUrl != null
+                        && tvodByChannel.isEmpty()) { // 回看仅电信版
                     TvodRepository.load(loadedSourceUrl, map -> {
                         tvodByChannel = map;
                         channelAdapter.setCatchupNames(map.keySet());
@@ -588,6 +596,24 @@ public class MainActivity extends AppCompatActivity
                 }
                 refreshGroups();
                 refreshChannelList();
+
+                if (playingUrl != null || pendingUrl != null) {
+                    Channel remappedCurrent = playingUrl != null ? findByUrl(playingUrl) : null;
+                    if (remappedCurrent != null) {
+                        current = remappedCurrent;
+                        committedLine = current.lineIndexOfUrl(playingUrl);
+                        if (pendingChannel == null) currentLine = committedLine;
+                        updateInfo(current);
+                        channelAdapter.setSelected(current.number);
+                    }
+                    Channel remappedPending = pendingUrl != null ? findByUrl(pendingUrl) : null;
+                    if (remappedPending != null) {
+                        pendingChannel = remappedPending;
+                        pendingLine = pendingChannel.lineIndexOfUrl(pendingUrl);
+                        currentLine = pendingLine;
+                    }
+                    if (remappedCurrent != null || remappedPending != null) return;
+                }
 
                 Channel target = current != null ? findByUrl(current.url) : findLastChannel();
                 if (target == null && !playlist.channels.isEmpty()) {
@@ -740,6 +766,12 @@ public class MainActivity extends AppCompatActivity
 
     /** 先按全局记忆的清晰度选档，再在同档线路里恢复该频道上次稳定源。 */
     private int preferredLineFor(Channel channel) {
+        // 电信双源融合：有电信线就默认电信最优线，稳定/清晰度记忆不能
+        // 把默认拉到 1905；手动选 1905 只在当前频道内有效，切走再回来回主力。
+        if (!BuildConfig.NETWORK_FLAVOR && channel.hasPrimaryLine()
+                && channel.lines.stream().anyMatch(l -> l.isSupplement())) {
+            return channel.bestLineIndex();
+        }
         int selected = channel.lineForQuality(prefs.getPreferredQuality());
         ChannelQuality selectedQuality = channel.lineQuality(selected);
         // 异地源央视频降级优先于稳定线记忆：旧记忆若停在央视频线，
@@ -784,8 +816,8 @@ public class MainActivity extends AppCompatActivity
             bypassGopOnce = false;
             return url; // 降级直连 8081，绕开故障的 GOP 缓存
         }
-        if (url.contains("192.168.6.2:8081/rtp/")) {
-            return url.replace("192.168.6.2:8081/rtp/", "192.168.6.2:8084/rtp/");
+        if (url.contains(":8081/rtp/")) {
+            return url.replace(":8081/rtp/", ":8084/rtp/");
         }
         return url;
     }
@@ -796,22 +828,29 @@ public class MainActivity extends AppCompatActivity
     private void prewarmAdjacent(int radius) {
         if (BuildConfig.NETWORK_FLAVOR) return; // GOP预热仅电信版
         if (playlist == null || current == null) return;
+        // 当前看 1905 补充频道时预热降为相邻 1 台低优先，不抢补充源带宽。
+        if (!current.hasPrimaryLine()) radius = Math.min(radius, 1);
         int index = playlist.channels.indexOf(current);
         if (index < 0) return;
         StringBuilder list = new StringBuilder();
+        String prewarmHost = null;
         for (int i = Math.max(0, index - radius);
              i <= Math.min(playlist.size() - 1, index + radius); i++) {
             Channel c = playlist.channels.get(i);
-            String url = c.lineUrl(preferredLineFor(c));
-            if (url == null || !url.contains("192.168.6.2:808")) continue;
+            int line = preferredLineFor(c);
+            // 1905 补充线永不进 GOP 预热，只预热电信主力线。
+            if (line < 0 || c.lines.get(line).isSupplement()) continue;
+            String url = c.lineUrl(line);
+            if (url == null || !url.contains(":8081/rtp/")) continue;
             int at = url.indexOf("/rtp/");
             if (at < 0) continue;
+            try { prewarmHost = new java.net.URL(url).getHost(); } catch (Exception ignored) {}
             if (list.length() > 0) list.append(",");
             try { list.append(java.net.URLEncoder.encode(url.substring(at), "UTF-8")); }
             catch (Exception ignored) { list.append(url.substring(at)); }
         }
-        if (list.length() == 0) return;
-        String api = "http://192.168.6.2:8084/prewarm?list=" + list;
+        if (list.length() == 0 || prewarmHost == null) return;
+        String api = "http://" + prewarmHost + ":8084/prewarm?list=" + list;
         final int seq = prewarmSeq.incrementAndGet();
         prewarmExec.execute(() -> {
             if (seq != prewarmSeq.get()) return; // 只跑最新一次预热
@@ -948,7 +987,7 @@ public class MainActivity extends AppCompatActivity
         // 单源频道卡死/失败：先降级绕 GOP 直连一次（CCTV9 等单源无兜底的补位）。
         if (current != null && !finalRetryUsed
                 && current.lineUrl(currentLine) != null
-                && current.lineUrl(currentLine).contains("192.168.6.2:8081/rtp/")) {
+                && current.lineUrl(currentLine).contains(":8081/rtp/")) {
             finalRetryUsed = true;
             bypassGopOnce = true;
             setStatus("正在切换直连源…", true);
@@ -979,7 +1018,7 @@ public class MainActivity extends AppCompatActivity
             }
             String firstUrl = target.lineUrl(target.bestLineIndex());
             if (!pendingDirectTried && firstUrl != null
-                    && firstUrl.contains("192.168.6.2:8081/rtp/")) {
+                    && firstUrl.contains(":8081/rtp/")) {
                 pendingDirectTried = true;
                 lineOrigin = ORIGIN_AUTO;
                 bypassGopOnce = true;

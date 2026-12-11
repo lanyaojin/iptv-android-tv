@@ -26,8 +26,8 @@ android {
         applicationId "com.ying.iptv"
         minSdk 21
         targetSdk 34
-        versionCode 29
-        versionName "1.2.8"
+        versionCode 37
+        versionName "1.3.6"
         buildConfigField "String", "DEFAULT_SOURCE_URL", defaultSourceLiteral
         buildConfigField "String", "DEFAULT_SOURCE_NAME", '"本地电信"'
         buildConfigField "boolean", "NETWORK_FLAVOR", "false"
@@ -37,6 +37,8 @@ android {
         buildConfigField "String", "SMB_USER", '""'
         buildConfigField "String", "SMB_PASS", '""'
         buildConfigField "String", "LOGO_BASE_URL", '""'
+        buildConfigField "String", "LAN_SOURCE_URL", '""'
+        buildConfigField "String", "SUPPLEMENT_SOURCE_URL", '""'
     }
 
     flavorDimensions "source"
@@ -52,6 +54,9 @@ android {
             buildConfigField "String", "SMB_PATH", smbLiteral('smbPath')
             buildConfigField "String", "SMB_USER", smbLiteral('smbUser')
             buildConfigField "String", "SMB_PASS", smbLiteral('smbPass')
+            // 双源融合补充源（不预置，用户在 App 内手动填写）：
+            // 只补电信没有的频道/作备源，电信机顶盒源仍为默认主力。
+            buildConfigField "String", "SUPPLEMENT_SOURCE_URL", '""' // 不预置：用户手动填写
         }
         network {
             dimension "source"
@@ -60,8 +65,11 @@ android {
             buildConfigField "String", "DEFAULT_SOURCE_URL", lit(networkSource)
             buildConfigField "String", "DEFAULT_SOURCE_NAME", '"网络源"'
             buildConfigField "boolean", "NETWORK_FLAVOR", "true"
-            // 透明台标库地址（网络版优先映射）；不带 -PlogoBaseUrl 时为空、只用源站 logo。
-            buildConfigField "String", "LOGO_BASE_URL", lit((project.findProperty('logoBaseUrl') ?: '').toString())
+            // 电信透明台标库地址（网络版优先映射）；公开构建不带参数时为空、只用源站 logo。
+            buildConfigField "String", "LOGO_BASE_URL", smbLiteral('logoBaseUrl')
+            // 内网1905可选源（构建参数注入，公开构建为空）：在家直连NAS不走隧道，
+            // 央视频15Mbps不再受隧道带宽限制；默认仍公网源，异地模拟不变。
+            buildConfigField "String", "LAN_SOURCE_URL", smbLiteral('lanSourceUrl')
         }
     }
 

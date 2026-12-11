@@ -4,6 +4,8 @@ import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
 
+import com.ying.iptv.BuildConfig;
+
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
@@ -13,6 +15,7 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.Charset;
 import java.security.MessageDigest;
+
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -45,52 +48,82 @@ public final class PlaylistRepository {
         MAIN.post(() -> callback.onLoading(forceRefresh || !hasCache));
 
         EXECUTOR.execute(() -> {
-            File cache = cacheFile(app, url);
-            File rulesCache = new File(cache.getAbsolutePath() + ".rules");
+            Playlist primary;
             try {
-                boolean fresh = hasCache && !forceRefresh
-                        && System.currentTimeMillis() - cache.lastModified() < CACHE_TTL_MS;
-                if (fresh) {
-                    String remote = rulesCache.isFile() ? readFile(rulesCache) : null;
-                    Playlist playlist = M3uParser.parse(readFile(cache),
-                            GroupRules.withServerJson(remote));
-                    if (!playlist.isEmpty()) {
-                        MAIN.post(() -> callback.onSuccess(playlist, true));
-                        return;
-                    }
-                }
-
-                String text = download(url);
-                // 同源后台的自定义分组规则：用户在 admin 里改，刷新订阅即同步到客户端。
-                // 接口不存在/超时/返回异常时静默退化成内置规则，绝不影响频道加载。
-                String remote = fetchGroupRules(url);
-                GroupRules rules = GroupRules.withServerJson(remote);
-                Playlist playlist = M3uParser.parse(text, rules);
-                if (playlist.isEmpty()) {
-                    MAIN.post(() -> callback.onError("该地址未解析到直播频道"));
-                    return;
-                }
-                writeFile(cache, text);
-                // 写空规则表示"服务端没有规则"，避免删除规则后仍沿用上次的缓存
-                writeFile(rulesCache, remote == null ? "{\"success\":true,\"data\":[]}" : remote);
-                MAIN.post(() -> callback.onSuccess(playlist, false));
+                primary = loadOne(app, url, forceRefresh, true);
             } catch (Exception e) {
-                // 网络失败时退回旧缓存，保证电视上仍有台可看
-                if (hasCache) {
-                    try {
-                        String remote = rulesCache.isFile() ? readFile(rulesCache) : null;
-                        Playlist playlist = M3uParser.parse(readFile(cache),
-                                GroupRules.withServerJson(remote));
-                        if (!playlist.isEmpty()) {
-                            MAIN.post(() -> callback.onSuccess(playlist, true));
-                            return;
-                        }
-                    } catch (Exception ignored) {
-                    }
-                }
                 MAIN.post(() -> callback.onError(describe(e)));
+                return;
+            }
+            // 电信源先上屏：双源融合绝不拖慢主力源启动与换台。
+            MAIN.post(() -> callback.onSuccess(primary, !forceRefresh));
+            String supplementUrl = Prefs.get(app).getSupplementUrl();
+            if (!shouldFuse(url, supplementUrl)) return;
+            try {
+                Playlist supplement = loadOne(app, supplementUrl,
+                        forceRefresh, false);
+                Playlist merged = PlaylistFusion.merge(primary, supplement);
+                // 无新增频道也要回送融合结果：同频道多了 1905 备源。
+                if (merged != null) {
+                    MAIN.post(() -> callback.onSuccess(merged, !forceRefresh));
+                }
+            } catch (Exception ignored) {
+                // 1905 补充源失败静默：电信主力源照常看，不弹错不打断。
             }
         });
+    }
+
+    /** 仅电信版默认机顶盒源做双源融合；用户手动切的其它源不混入。 */
+    private static boolean shouldFuse(String url, String supplementUrl) {
+        // 补充源地址只认用户手动填写的值；未填写则不融合，绝不预置。
+        return !BuildConfig.NETWORK_FLAVOR
+                && supplementUrl != null
+                && !supplementUrl.isEmpty()
+                && BuildConfig.DEFAULT_SOURCE_URL.equals(url);
+    }
+
+    private static Playlist loadOne(Context app, String url, boolean forceRefresh,
+                                    boolean fetchRules) throws Exception {
+        File cache = cacheFile(app, url);
+        File rulesCache = new File(cache.getAbsolutePath() + ".rules");
+        boolean hasCache = cache.isFile();
+        try {
+            boolean fresh = hasCache && !forceRefresh
+                    && System.currentTimeMillis() - cache.lastModified() < CACHE_TTL_MS;
+            if (fresh) {
+                String remote = fetchRules && rulesCache.isFile() ? readFile(rulesCache) : null;
+                Playlist playlist = M3uParser.parse(readFile(cache),
+                        GroupRules.withServerJson(remote));
+                if (!playlist.isEmpty()) return playlist;
+            }
+
+            String text = download(url);
+            // 同源后台的自定义分组规则：用户在 admin 里改，刷新订阅即同步到客户端。
+            // 接口不存在/超时/返回异常时静默退化成内置规则，绝不影响频道加载。
+            String remote = fetchRules ? fetchGroupRules(url) : null;
+            GroupRules rules = GroupRules.withServerJson(remote);
+            Playlist playlist = M3uParser.parse(text, rules);
+            if (playlist.isEmpty()) throw new IOException("该地址未解析到直播频道");
+            writeFile(cache, text);
+            if (fetchRules) {
+                // 写空规则表示"服务端没有规则"，避免删除规则后仍沿用上次的缓存
+                writeFile(rulesCache, remote == null ? "{\"success\":true,\"data\":[]}" : remote);
+            }
+            return playlist;
+        } catch (Exception e) {
+            // 网络失败时退回旧缓存，保证电视上仍有台可看
+            if (hasCache) {
+                try {
+                    String remote = fetchRules && rulesCache.isFile()
+                            ? readFile(rulesCache) : null;
+                    Playlist playlist = M3uParser.parse(readFile(cache),
+                            GroupRules.withServerJson(remote));
+                    if (!playlist.isEmpty()) return playlist;
+                } catch (Exception ignored) {
+                }
+            }
+            throw e;
+        }
     }
 
 

@@ -19,12 +19,12 @@ public class SmbConfigTest {
     @Test
     public void buildsDirectoryAndFileUrls() {
         SmbConfig config = new SmbConfig("192.168.1.4", "media",
-                "/vol2/1000/应用/飞牛影视/", "user", "pass", "");
-        assertEquals("smb://192.168.1.4/media/vol2/1000/应用/飞牛影视/",
+                "/media/", "user", "pass", "");
+        assertEquals("smb://192.168.1.4/media/media/",
                 config.toSmbUrl(""));
-        assertEquals("smb://192.168.1.4/media/vol2/1000/应用/飞牛影视/strm_movies/",
+        assertEquals("smb://192.168.1.4/media/media/movies/",
                 config.toSmbUrl("strm_movies"));
-        assertEquals("smb://192.168.1.4/media/vol2/1000/应用/飞牛影视/strm_movies/a.mkv",
+        assertEquals("smb://192.168.1.4/media/media/movies/a.mkv",
                 config.toFileUrl("strm_movies/a.mkv"));
     }
 

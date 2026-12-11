@@ -38,6 +38,8 @@ public class Prefs {
     private static final String KEY_ASPECT_MODE = "aspect_mode";
     /** NAS 影片断点续播：键为「nas_pos_」+ 完整路径的哈希，值为毫秒。 */
     private static final String KEY_NAS_POS_PREFIX = "nas_pos_";
+    /** 补充源地址：只由用户手动填写，App 不预置、不覆盖。 */
+    private static final String KEY_SUPPLEMENT_URL = "supplement_url";
 
     private final SharedPreferences sp;
 
@@ -73,7 +75,22 @@ public class Prefs {
             out.add(new Source("本地直播源", BuildConfig.DEFAULT_SOURCE_URL));
             saveSources(out);
         }
+        // 网络版内网可选源：只追加不抢默认，在家可手动切内网直连1905。
+        if (BuildConfig.NETWORK_FLAVOR && !BuildConfig.LAN_SOURCE_URL.isEmpty()
+                && out.stream().noneMatch(x -> BuildConfig.LAN_SOURCE_URL.equals(x.url))) {
+            out.add(new Source("网络源1905内网", BuildConfig.LAN_SOURCE_URL));
+            saveSources(out);
+        }
         return out;
+    }
+
+    public String getSupplementUrl() {
+        String v = sp.getString(KEY_SUPPLEMENT_URL, "");
+        return v == null ? "" : v.trim();
+    }
+
+    public void setSupplementUrl(String url) {
+        sp.edit().putString(KEY_SUPPLEMENT_URL, url == null ? "" : url.trim()).apply();
     }
 
     public void saveSources(List<Source> sources) {
@@ -113,10 +130,46 @@ public class Prefs {
             setCurrentSource(0);
             return def;
         }
+        // 已手动添加过的 1905 源自动归位融合，当前源回电信主力。
+        for (Source x : sources) {
+            if (isSupplementCandidate(x.url)) {
+                adoptSupplement(x.url);
+                return currentSource();
+            }
+        }
         return sources.get(getCurrentSource());
     }
 
+    /** 手动添加的 1905 源识别：电信版且地址带 1905 端口。 */
+    private boolean isSupplementCandidate(String url) {
+        return !BuildConfig.NETWORK_FLAVOR && url != null && url.contains(":1905");
+    }
+
+    /**
+     * 手动 1905 源归位融合：地址进补充源字段（不预置、不改写用户填写值），
+     * 当前源回机顶盒电信主力，避免二选一顶替。返回是否做了归位。
+     */
+    private boolean adoptSupplement(String url) {
+        if (!isSupplementCandidate(url)) return false;
+        setSupplementUrl(url.trim());
+        List<Source> sources = getSources();
+        sources.removeIf(x -> isSupplementCandidate(x.url));
+        int def = -1;
+        for (int i = 0; i < sources.size(); i++) {
+            if (BuildConfig.DEFAULT_SOURCE_URL.equals(sources.get(i).url)) { def = i; break; }
+        }
+        if (def < 0) {
+            sources.add(0, new Source(BuildConfig.DEFAULT_SOURCE_NAME,
+                    BuildConfig.DEFAULT_SOURCE_URL));
+            def = 0;
+        }
+        saveSources(sources);
+        setCurrentSource(def);
+        return true;
+    }
+
     public void updateCurrentSource(Source source) {
+        if (adoptSupplement(source.url)) return;
         List<Source> sources = getSources();
         int index = getCurrentSource();
         sources.set(index, source);
@@ -124,6 +177,7 @@ public class Prefs {
     }
 
     public void addSource(Source source) {
+        if (adoptSupplement(source.url)) return;
         List<Source> sources = getSources();
         sources.add(source);
         saveSources(sources);

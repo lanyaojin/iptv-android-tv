@@ -129,6 +129,9 @@ public class PlayerController implements Player.Listener {
      * 直到上层在首帧上屏后调用 startAudible()，杜绝「旧画面配新声音」。
      */
     private boolean backgroundMode;
+    /** 网络版公网源：加大直播偏移抗清单刷新延迟；内网源/电信版为 false 不受影响。 */
+    private boolean remoteLiveOffset;
+    private boolean firstFrameRendered;
     private Listener listener;
     private FrameListener frameListener;
     /** 上层切台 generation 标签：首帧/失败回调据此做真校验，迟到回调可识别。 */
@@ -153,7 +156,10 @@ public class PlayerController implements Player.Listener {
                         + " for " + (now - lastAdvanceAt) + "ms: " + url);
                 fail("播放卡死");
                 return;
-            } else if (!hasBeenReady && !backgroundMode && now - startedAt > 15000L) {
+            } else if (!hasBeenReady && !backgroundMode && now - startedAt > 15000L
+                    && !(BuildConfig.NETWORK_FLAVOR && remoteLiveOffset && firstFrameRendered)) {
+                // 公网源首帧已上屏但缓冲未达ready门槛（央视频缓冲水位约1秒）：
+                // 画面在播，不能按打开超时误杀；真卡死由上方位置不前进分支兜底。
                 Log.w(TAG, "no-ready timeout 15s: " + url);
                 fail("打开超时");
                 return;
@@ -163,6 +169,7 @@ public class PlayerController implements Player.Listener {
     };
 
     public void setSessionTag(int tag) { sessionTag = tag; }
+    public void setRemoteLiveOffset(boolean remote) { remoteLiveOffset = remote; }
     public int sessionTag() { return sessionTag; }
 
     public PlayerController(Context context, PlayerView view) {
@@ -174,11 +181,13 @@ public class PlayerController implements Player.Listener {
         // 网络版央视频约15Mbps、分片约4秒且直播窗仅约4片，清单刷新也慢；
         // 加大缓冲目标与再缓冲门槛吸收抖动（手动选央视频时流畅优先）。
         // 电信版保持原参数，快切不受影响。
+        // 网络版对齐 FongMi/影视的 Media3 默认缓冲（50s/50s/2.5s/5s）：
+        // 起播门槛由 LoadControl 统一把关，不再在切台层叠加等待。
         DefaultLoadControl loadControl = new DefaultLoadControl.Builder()
                 .setBufferDurationsMs(
-                        BuildConfig.NETWORK_FLAVOR ? 30000 : 15000,
-                        BuildConfig.NETWORK_FLAVOR ? 60000 : 30000,
-                        BuildConfig.NETWORK_FLAVOR ? 1500 : BUFFER_FOR_PLAYBACK_MS,
+                        BuildConfig.NETWORK_FLAVOR ? 50000 : 15000,
+                        BuildConfig.NETWORK_FLAVOR ? 50000 : 30000,
+                        BuildConfig.NETWORK_FLAVOR ? 2500 : BUFFER_FOR_PLAYBACK_MS,
                         BuildConfig.NETWORK_FLAVOR ? 5000 : BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS)
                 .build();
         // 上一轮用 PREFER 让 FFmpeg 排在 MediaCodec 之前，H.264/HEVC 也走软解，
@@ -195,6 +204,12 @@ public class PlayerController implements Player.Listener {
                 .setRenderersFactory(renderersFactory)
                 .setLoadControl(loadControl)
                 .build();
+        if (BuildConfig.NETWORK_FLAVOR) {
+            // 影视/FongMi 同款：强制最高支持码率，8K/央视频不做 ABR 上下抖动选轨。
+            this.player.setTrackSelectionParameters(
+                    this.player.getTrackSelectionParameters().buildUpon()
+                            .setForceHighestSupportedBitrate(true).build());
+        }
         // 只在 logcat 输出诊断信息，不改变播放行为，也不向任何运营商地址上报。
         // 电视上可用 `adb logcat -s SwitchTiming PlaybackQuality` 查看：换台/首帧耗时、
         // 码率估计与窗口平均码率、缓冲余量与再缓冲次数、掉帧 / 音频欠载 / 加载错误。
@@ -298,6 +313,7 @@ public class PlayerController implements Player.Listener {
             public void onRenderedFirstFrame(AnalyticsListener.EventTime eventTime,
                     Object output, long renderTimeMs) {
                 // 比 STATE_READY 更贴近用户感知：画面真正上屏的耗时。
+                firstFrameRendered = true;
                 Log.d(TAG, "first frame rendered in "
                         + (SystemClock.elapsedRealtime() - startedAt) + " ms: " + url);
                 if (frameListener != null) frameListener.onFirstFrame();
@@ -450,6 +466,20 @@ public class PlayerController implements Player.Listener {
         player.setVolume(volume);
     }
 
+    /** 网络版切台：冻结旧台画面并暂停，带宽全给新台（影视单播放器思路）。 */
+    public void pauseForSwitch() {
+        player.setVolume(0f);
+        player.setPlayWhenReady(false);
+    }
+
+    /** 待切台失败时恢复旧台。 */
+    public void resumeAfterSwitch() {
+        lastAdvanceAt = SystemClock.elapsedRealtime();
+        try { lastPosition = player.getCurrentPosition(); } catch (Exception ignored) {}
+        player.setVolume(1f);
+        player.setPlayWhenReady(true);
+    }
+
     public void setSmbConfig(SmbConfig config) {
         if (sameSmbConfig(this.smbConfig, config)) {
             this.smbConfig = config; // 值没变则复用已建的会话，只更新引用
@@ -513,6 +543,7 @@ public class PlayerController implements Player.Listener {
         rebufferCount = 0;
         playbackReady = false;
         hasBeenReady = false;
+        firstFrameRendered = false;
         lastPosition = 0;
         lastAdvanceAt = startedAt;
     }
@@ -556,15 +587,27 @@ public class PlayerController implements Player.Listener {
     }
 
     private MediaSource buildSource(String address) {
-        MediaItem item = BuildConfig.NETWORK_FLAVOR
-                ? new MediaItem.Builder().setUri(address)
-                        .setLiveConfiguration(new MediaItem.LiveConfiguration.Builder()
-                                .setTargetOffsetMs(12000)
-                                .setMinOffsetMs(8000)
-                                .setMaxOffsetMs(30000)
-                                .build())
-                        .build()
-                : MediaItem.fromUri(address);
+        // 网络版公网源（2026-12-11 实测）：分片直连 CDN 约94Mbps 非瓶颈，卡在公网
+        // 播放列表经隧道刷新 1.5-2.3 秒、直播窗仅约15秒贴边易断粮。目标偏移加大到
+        // 8 秒换抗抖动余量（12秒实测贴窗边不ready），代价画面晚几秒。内网源清单刷新约1ms、电信版快切，
+        // 均不设偏移（remoteLiveOffset 仅公网源为 true）。
+        MediaItem item;
+        // 央视频 relay 直播窗仅约15秒，8/12秒偏移实测均贴窗边、缓冲约1秒不ready，
+        // 故豁免偏移保持默认；其余公网 HLS 加大偏移抗清单刷新延迟。
+        if (BuildConfig.NETWORK_FLAVOR && remoteLiveOffset && !isSmb(address)
+                && looksLikeHls(address) && !address.contains("/relay/ysp-")) {
+            item = new MediaItem.Builder()
+                    .setUri(address)
+                    .setLiveConfiguration(new MediaItem.LiveConfiguration.Builder()
+                            .setTargetOffsetMs(8000L)
+                            .setMinOffsetMs(5000L)
+                            .setMaxOffsetMs(12000L)
+                            .build())
+                    .build();
+            Log.i(TAG, "remote live offset 8000ms: " + address);
+        } else {
+            item = MediaItem.fromUri(address);
+        }
         DataSource.Factory sourceFactory = dataSourceFactory(address);
         if (!isSmb(address) && looksLikeHls(address)) {
             HlsMediaSource.Factory factory = new HlsMediaSource.Factory(sourceFactory);
@@ -614,8 +657,8 @@ public class PlayerController implements Player.Listener {
         }
         DefaultHttpDataSource.Factory factory = new DefaultHttpDataSource.Factory();
         factory.setUserAgent(UA);
-        factory.setConnectTimeoutMs(8000);
-        factory.setReadTimeoutMs(12000);
+        factory.setConnectTimeoutMs(BuildConfig.NETWORK_FLAVOR ? 15000 : 8000);
+        factory.setReadTimeoutMs(BuildConfig.NETWORK_FLAVOR ? 30000 : 12000); // 影视 OkHttp 30s，慢分片不误杀
         factory.setAllowCrossProtocolRedirects(true);
         return factory;
     }

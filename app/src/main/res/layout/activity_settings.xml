@@ -56,6 +56,20 @@
                 style="@style/SettingValue" />
         </LinearLayout>
 
+
+        <LinearLayout
+            android:id="@+id/row_supplement"
+            style="@style/SettingRow">
+
+            <TextView
+                style="@style/SettingTitle"
+                android:text="补充源（手动填写）" />
+
+            <TextView
+                android:id="@+id/value_supplement"
+                style="@style/SettingValue" />
+        </LinearLayout>
+
         <LinearLayout
             android:id="@+id/row_refresh"
             style="@style/SettingRow">

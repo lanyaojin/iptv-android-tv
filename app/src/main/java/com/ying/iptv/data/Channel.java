@@ -7,20 +7,38 @@ import java.util.List;
 /** 单个直播频道；同一频道可有多条线路（多源合并后）。 */
 public class Channel {
 
-    /** 一条播放线路：来源分组名 + 播放地址 + 清晰度。 */
+    /** 一条播放线路：来源分组名 + 播放地址 + 清晰度 + 融合优先级。 */
     public static final class Line {
+        /** 主力源（电信机顶盒源）；双源融合时永远排在补充源之前。 */
+        public static final int ORIGIN_PRIMARY = 0;
+        /** 补充源（1905 内网源）；只补频道/作备源，不抢主力。 */
+        public static final int ORIGIN_SUPPLEMENT = 1;
+
         public final String label;
         public final String url;
         public final ChannelQuality quality;
+        public final int origin;
+        /** 连接速度等级，越大越快（同来源同清晰度时比较）。 */
+        public final int speedRank;
 
         public Line(String label, String url) {
             this(label, url, ChannelQuality.UNKNOWN);
         }
 
         public Line(String label, String url, ChannelQuality quality) {
+            this(label, url, quality, ORIGIN_PRIMARY, 0);
+        }
+
+        public Line(String label, String url, ChannelQuality quality, int origin, int speedRank) {
             this.label = label;
             this.url = url;
             this.quality = quality == null ? ChannelQuality.UNKNOWN : quality;
+            this.origin = origin;
+            this.speedRank = speedRank;
+        }
+
+        public boolean isSupplement() {
+            return origin == ORIGIN_SUPPLEMENT;
         }
 
         public String displayLabel() {
@@ -97,22 +115,42 @@ public class Channel {
         return lines.get(index).url;
     }
 
-    /** 最高清晰度线路；同清晰度保持源站顺序。 */
+    public boolean hasPrimaryLine() {
+        for (Line line : lines) if (!line.isSupplement()) return true;
+        return false;
+    }
+
+    /** 融合排序比较：主力源 > 清晰度高 > 连接速度好；同级保持原顺序。 */
+    public static int compareLines(Line a, Line b) {
+        int c = Integer.compare(a.origin, b.origin);
+        if (c != 0) return c;
+        c = Integer.compare(b.quality.rank, a.quality.rank);
+        if (c != 0) return c;
+        return Integer.compare(b.speedRank, a.speedRank);
+    }
+
+    /** 最优线路：主力源优先，其次清晰度，再其次连接速度。 */
     public int bestLineIndex() {
         int best = 0;
         for (int i = 1; i < lines.size(); i++) {
-            if (lines.get(i).quality.rank > lines.get(best).quality.rank) best = i;
+            if (compareLines(lines.get(i), lines.get(best)) < 0) best = i;
         }
         return best;
     }
 
     /** 优先精确匹配用户记忆的清晰度；没有该档时回退到最高可用档。 */
     public int lineForQuality(ChannelQuality preferred) {
+        // 双源融合频道：来源优先级高于清晰度记忆，补充源的高清不能抢主力源。
+        boolean mixedOrigin = hasPrimaryLine()
+                && lines.stream().anyMatch(Line::isSupplement);
+        if (mixedOrigin) return bestLineIndex();
         if (preferred == null || preferred == ChannelQuality.UNKNOWN) return bestLineIndex();
+        int best = -1;
         for (int i = 0; i < lines.size(); i++) {
-            if (lines.get(i).quality == preferred) return i;
+            if (lines.get(i).quality == preferred
+                    && (best < 0 || compareLines(lines.get(i), lines.get(best)) < 0)) best = i;
         }
-        return bestLineIndex();
+        return best >= 0 ? best : bestLineIndex();
     }
 
     /** 返回该地址在线路中的下标，找不到返回 -1。 */

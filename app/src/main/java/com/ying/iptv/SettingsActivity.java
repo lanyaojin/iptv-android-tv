@@ -59,7 +59,7 @@ public class SettingsActivity extends AppCompatActivity {
     }
 
     private Prefs prefs;
-    private TextView valueSource, valueEdit, valueRefresh, valueRemember, valueAbout;
+    private TextView valueSource, valueEdit, valueRefresh, valueRemember, valueAbout, valueSupplement;
     private TextView valueBrightness, valueColorRange, valueAudioGain, valueAspectMode;
     private TextView valueNasConfig;
     @Nullable private EditText scanUrlField;
@@ -79,6 +79,7 @@ public class SettingsActivity extends AppCompatActivity {
         valueRefresh = findViewById(R.id.value_refresh);
         valueRemember = findViewById(R.id.value_remember);
         valueAbout = findViewById(R.id.value_about);
+        valueSupplement = findViewById(R.id.value_supplement);
         valueBrightness = findViewById(R.id.value_brightness);
         valueColorRange = findViewById(R.id.value_color_range);
         valueAudioGain = findViewById(R.id.value_audio_gain);
@@ -87,6 +88,10 @@ public class SettingsActivity extends AppCompatActivity {
 
         findViewById(R.id.row_source).setOnClickListener(v -> chooseSource());
         findViewById(R.id.row_edit).setOnClickListener(v -> editSource(prefs.currentSource()));
+        // 补充源只由用户手动填写（电信版）；网络版隐藏，App 不预置不覆盖。
+        findViewById(R.id.row_supplement).setVisibility(
+                BuildConfig.NETWORK_FLAVOR ? View.GONE : View.VISIBLE);
+        findViewById(R.id.row_supplement).setOnClickListener(v -> editSupplement());
         findViewById(R.id.row_refresh).setOnClickListener(v -> {
             prefs.setNeedRefresh(true);
             toast(getString(R.string.source_refreshing));
@@ -99,11 +104,8 @@ public class SettingsActivity extends AppCompatActivity {
         findViewById(R.id.row_color_range).setOnClickListener(v -> showColorRangeDialog());
         findViewById(R.id.row_audio_gain).setOnClickListener(v -> showAudioGainDialog());
         findViewById(R.id.row_aspect_mode).setOnClickListener(v -> showAspectModeDialog());
-        findViewById(R.id.row_nas_config).setOnClickListener(v -> showNasConfigDialog());
-        if (BuildConfig.NETWORK_FLAVOR) {
-            // 网络版针对网络源：无 NAS 电影，隐藏 SMB 设置行
-            findViewById(R.id.row_nas_config).setVisibility(View.GONE);
-        }
+        // NAS 电影功能已移除，隐藏 SMB 设置行；VOD 接口占位保留给机顶盒资源
+        findViewById(R.id.row_nas_config).setVisibility(View.GONE);
         findViewById(R.id.row_about).setOnClickListener(v -> showAbout());
 
         findViewById(R.id.row_source).requestFocus();
@@ -139,6 +141,8 @@ public class SettingsActivity extends AppCompatActivity {
         valueSource.setText(source != null ? source.displayName() : "未配置（点击选择源添加）");
         valueEdit.setText(source != null ? source.url : "");
         valueRefresh.setText("重新下载");
+        String supplement = prefs.getSupplementUrl();
+        valueSupplement.setText(supplement.isEmpty() ? "未填写" : supplement);
         valueRemember.setText(prefs.isRemember() ? "开" : "关");
         valueAbout.setText("v" + BuildConfig.VERSION_NAME);
         valueBrightness.setText(getString(R.string.brightness_value, prefs.getBrightness()));
@@ -389,6 +393,31 @@ public class SettingsActivity extends AppCompatActivity {
             });
         }
         builder.show();
+    }
+
+    /** 补充源手动填写：空值清除；保存后刷新融合，不覆盖用户其它源。 */
+    private void editSupplement() {
+        EditText url = new EditText(this);
+        url.setHint("补充源地址（留空清除）");
+        url.setSingleLine(true);
+        url.setInputType(InputType.TYPE_TEXT_VARIATION_URI);
+        url.setText(prefs.getSupplementUrl());
+        url.setTextColor(Color.parseColor("#FFF2F5F9"));
+        url.setHintTextColor(Color.parseColor("#FF6B7787"));
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(24), dp(8), dp(24), 0);
+        box.addView(url);
+        new AlertDialog.Builder(this, R.style.Dialog_IPTV)
+                .setTitle("补充源（手动填写）")
+                .setView(box)
+                .setPositiveButton(R.string.save, (d, w) -> {
+                    prefs.setSupplementUrl(url.getText().toString());
+                    prefs.setNeedRefresh(true);
+                    refreshValues();
+                })
+                .setNegativeButton(R.string.cancel, null)
+                .show();
     }
 
     private void editSource(@Nullable Source existing) {
