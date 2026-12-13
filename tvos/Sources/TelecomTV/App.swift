@@ -25,6 +25,39 @@ struct ReplayItem: Identifiable, Hashable {
     let channel: String
     let title: String
     let url: URL
+    // 标题形如 "12-13 08:00-09:30 节目名" 或 "08:00-09:30 节目名"
+    var start: Date? { Self.parse(title).0 }
+    var end: Date? { Self.parse(title).1 }
+    var program: String { Self.parse(title).2 }
+    var isLive: Bool { if let a=start, let b=end { return a<=Date() && Date()<b }; return false }
+    var isPast: Bool { if let b=end { return b<=Date() }; return true }
+    static func parse(_ t: String) -> (Date?, Date?, String) {
+        let cal = Calendar.current; let now = Date()
+        let parts = t.split(separator: " ", maxSplits: 2).map(String.init)
+        func hm(_ s: String, day: Date) -> Date? {
+            let c = s.split(separator: ":").compactMap { Int($0) }
+            guard c.count == 2 else { return nil }
+            return cal.date(bySettingHour: c[0], minute: c[1], second: 0, of: day)
+        }
+        // MM-dd HH:mm-HH:mm 节目
+        if parts.count == 3, parts[0].contains("-"), parts[1].contains("-") {
+            let md = parts[0].split(separator: "-").compactMap { Int($0) }
+            let se = parts[1].split(separator: "-").map(String.init)
+            if md.count == 2, se.count == 2,
+               var day = cal.date(from: DateComponents(year: cal.component(.year, from: now), month: md[0], day: md[1])) {
+                if day > now.addingTimeInterval(86400) { day = cal.date(byAdding: .year, value: -1, to: day) ?? day }
+                var end = hm(se[1], day: day)
+                if let a = hm(se[0], day: day), let b = end, b < a { end = cal.date(byAdding: .day, value: 1, to: b) }
+                return (hm(se[0], day: day), end, parts[2])
+            }
+        }
+        // HH:mm-HH:mm 节目（按今天）
+        if parts.count >= 2, parts[0].contains("-"), parts[0].contains(":") {
+            let se = parts[0].split(separator: "-").map(String.init)
+            if se.count == 2 { return (hm(se[0], day: now), hm(se[1], day: now), parts.dropFirst().joined(separator: " ")) }
+        }
+        return (nil, nil, t)
+    }
 }
 
 @MainActor
@@ -54,9 +87,15 @@ final class ChannelStore: ObservableObject {
          .replacingOccurrences(of: " ", with: "")
          .uppercased()
     }
-    func currentProgram(for channel: Channel) -> String? {
-        // 回看表标题含 "MM-dd HH:mm-HH:mm 节目"，取最近已开始一条作节目信息
-        replay(for: channel).last?.title
+    func sortedReplay(for channel: Channel) -> [ReplayItem] {
+        replay(for: channel).sorted { ($0.start ?? .distantPast) < ($1.start ?? .distantPast) }
+    }
+    func currentProgram(for channel: Channel) -> ReplayItem? {
+        sortedReplay(for: channel).first(where: \.isLive)
+            ?? sortedReplay(for: channel).last(where: \.isPast)
+    }
+    func nextProgram(for channel: Channel) -> ReplayItem? {
+        sortedReplay(for: channel).first { ($0.start ?? .distantPast) > Date() }
     }
 
     func load() async {
@@ -166,63 +205,81 @@ struct ContentView: View {
 
     var body: some View {
         ZStack {
-            LinearGradient(colors: [Color(red: 0.45, green: 0.02, blue: 0.05), .black],
-                           startPoint: .topLeading, endPoint: .bottomTrailing).ignoresSafeArea()
+            LinearGradient(colors: [Color(white: 0.93), Color(white: 0.82)],
+                           startPoint: .top, endPoint: .bottom).ignoresSafeArea()
             if store.loading {
                 VStack(spacing: 30) {
-                    Text("电信TV").font(.system(size: 90, weight: .black))
+                    Text("电信TV").font(.system(size: 90, weight: .black)).foregroundStyle(.red)
                     ProgressView().scaleEffect(1.6)
                     Text("加载频道…").foregroundStyle(.secondary)
                 }
             } else if let e = store.error, store.channels.isEmpty {
                 VStack(spacing: 24) {
-                    Text(e).font(.title2)
+                    Text(e).font(.title2).foregroundStyle(.black)
                     Button("重试") { Task { await store.load() } }
                 }
             } else {
-                HStack(alignment: .top, spacing: 0) {
-                    // 左：分组
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("电信TV").font(.system(size: 54, weight: .black))
-                            .foregroundStyle(.red).padding(.bottom, 18)
+                VStack(spacing: 18) {
+                    // 顶栏：分组 chips + 时钟（APTV 式）
+                    HStack(spacing: 14) {
+                        Text("电信TV").font(.system(size: 44, weight: .black)).foregroundStyle(.red)
                         ForEach(store.groups, id: \.0) { g, chans in
                             Button { selectedGroup = g } label: {
-                                HStack {
-                                    Text(g).font(.title3.bold())
-                                    Spacer()
-                                    Text("\(chans.count)").foregroundStyle(.secondary)
-                                }.frame(width: 300)
+                                Text("\(g) \(chans.count)").font(.title3.bold()).padding(.horizontal, 8)
                             }
-                            .buttonStyle(.plain)
-                            .padding(.vertical, 10).padding(.horizontal, 18)
+                            .buttonStyle(.plain).padding(.vertical, 12).padding(.horizontal, 22)
                             .background((selectedGroup ?? store.groups.first?.0) == g
-                                        ? Color.red.opacity(0.85) : Color.white.opacity(0.08))
-                            .clipShape(RoundedRectangle(cornerRadius: 14))
+                                        ? Color.red : Color.white.opacity(0.75))
+                            .foregroundStyle((selectedGroup ?? store.groups.first?.0) == g ? .white : .black)
+                            .clipShape(Capsule())
                         }
                         Spacer()
-                        Text("共 \(store.channels.count) 台 · 回看 \(store.replay.count) 条")
-                            .font(.callout).foregroundStyle(.secondary)
-                    }
-                    .padding(50)
-                    // 右：频道
+                        Text(Date.now, format: .dateTime.hour().minute().second())
+                            .font(.title2.bold().monospacedDigit()).foregroundStyle(.black)
+                            .padding(.vertical, 10).padding(.horizontal, 20)
+                            .background(.white.opacity(0.8)).clipShape(RoundedRectangle(cornerRadius: 14))
+                    }.padding(.horizontal, 60).padding(.top, 36)
+                    // 预览卡片墙
                     ScrollView {
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 330), spacing: 26)], spacing: 26) {
-                            ForEach(currentChannels) { ch in
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 400), spacing: 34)], spacing: 34) {
+                            ForEach(Array(currentChannels.enumerated()), id: \.element.id) { idx, ch in
                                 Button { playing = ch; lastChannel = ch.name } label: {
-                                    HStack(spacing: 18) {
-                                        LogoView(logo: ch.logo, name: ch.name)
-                                        VStack(alignment: .leading, spacing: 4) {
-                                            Text(ch.name).font(.title3.bold()).lineLimit(1)
-                                            Text("\(ch.sources.count) 源" +
-                                                 (store.replay(for: ch).isEmpty ? "" : " · 可回看"))
-                                                .font(.callout).foregroundStyle(.secondary)
+                                    VStack(alignment: .leading, spacing: 10) {
+                                        ZStack(alignment: .bottomLeading) {
+                                            RoundedRectangle(cornerRadius: 18).fill(.white)
+                                            LogoView(logo: ch.logo, name: ch.name, w: 300, h: 150)
+                                                .frame(maxWidth: .infinity)
+                                            HStack {
+                                                Text(String(format: "%03d", idx + 1))
+                                                    .font(.callout.bold().monospacedDigit())
+                                                    .padding(.horizontal, 10).padding(.vertical, 3)
+                                                    .background(.black.opacity(0.55)).foregroundStyle(.white)
+                                                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                                                Spacer()
+                                                if !store.replay(for: ch).isEmpty {
+                                                    Text("可回看").font(.callout.bold())
+                                                        .padding(.horizontal, 10).padding(.vertical, 3)
+                                                        .background(Color.red).foregroundStyle(.white)
+                                                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                                                }
+                                            }.padding(12)
+                                        }.frame(height: 225)
+                                        HStack(alignment: .firstTextBaseline) {
+                                            Text(ch.name).font(.title2.bold()).foregroundStyle(.black)
+                                                .lineLimit(2).minimumScaleFactor(0.7)
+                                                .fixedSize(horizontal: false, vertical: true)
+                                            Spacer()
+                                            Text("\(ch.sources.count)源").font(.callout)
+                                                .foregroundStyle(.secondary)
                                         }
-                                        Spacer()
-                                    }.padding(16)
-                                }
-                                .buttonStyle(.card)
+                                        if let prog = store.currentProgram(for: ch) {
+                                            Text(prog.program).font(.callout).foregroundStyle(.secondary)
+                                                .lineLimit(1)
+                                        }
+                                    }
+                                }.buttonStyle(.card)
                             }
-                        }.padding(50)
+                        }.padding(.horizontal, 60).padding(.vertical, 24)
                     }
                 }
             }

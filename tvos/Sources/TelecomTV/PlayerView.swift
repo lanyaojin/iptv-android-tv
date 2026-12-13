@@ -19,6 +19,9 @@ final class VLCView: UIView {
     }
     func stop() { player.stop() }
     func togglePause() { player.isPlaying ? player.pause() : player.play() }
+    func seek(_ seconds: Int32) {
+        if seconds >= 0 { player.jumpForward(seconds) } else { player.jumpBackward(-seconds) }
+    }
 }
 
 struct VLCPlayerView: UIViewRepresentable {
@@ -31,7 +34,7 @@ struct VLCPlayerView: UIViewRepresentable {
     static func dismantleUIView(_ v: VLCView, coordinator: ()) { v.stop() }
 }
 
-enum Panel { case none, groups, channels, menu, sources, replay, info }
+enum Panel { case none, guide, sources, info }
 
 struct PlayerView: View {
     @ObservedObject var store: ChannelStore
@@ -40,74 +43,103 @@ struct PlayerView: View {
     @State var sourceIndex = 0
     @State var panel: Panel = .none
     @State var showOSD = true
-    @State var replayURL: URL?
-    @State var replayTitle = ""
+    @State var osdPinned = false
+    @State var replayItem: ReplayItem?
     @State var paused = false
     @State var stats = ""
-    @State var panelGroup: String?
+    @State var seekHint = ""
+    @State var guideGroup: String?
+    @State var guideChannel: Channel?
     @StateObject var vlcHolder = VLCHolder()
     @FocusState var focus: String?
 
     final class VLCHolder: ObservableObject { let view = VLCView() }
 
-    var currentURL: URL { replayURL ?? channel.sources[min(sourceIndex, channel.sources.count - 1)].url }
+    var currentURL: URL { replayItem?.url ?? channel.sources[min(sourceIndex, channel.sources.count - 1)].url }
     var sourceLabel: String {
-        replayURL != nil ? "回看" : channel.sources[min(sourceIndex, channel.sources.count - 1)].label
+        replayItem != nil ? "回看" : channel.sources[min(sourceIndex, channel.sources.count - 1)].label
     }
+    var guideCh: Channel { guideChannel ?? channel }
 
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
             VLCPlayerView(url: currentURL, viewRef: vlcHolder.view).ignoresSafeArea()
-                .focusable(panel == .none)
-                .focused($focus, equals: "player")
 
             if showOSD && panel == .none { osd }
             if paused {
                 Image(systemName: "pause.circle.fill").font(.system(size: 120))
                     .foregroundStyle(.white.opacity(0.85))
             }
+            if !seekHint.isEmpty && panel == .none {
+                Text(seekHint).font(.largeTitle.bold())
+                    .padding(.horizontal, 36).padding(.vertical, 18)
+                    .background(.black.opacity(0.6)).clipShape(RoundedRectangle(cornerRadius: 20))
+            }
             switch panel {
-            case .groups: groupPanel
-            case .channels: channelPanel
-            case .menu: menuPanel
+            case .guide: guidePanel
             case .sources: sourcePanel
-            case .replay: replayPanel
             case .info: infoPanel
             case .none: EmptyView()
+            }
+            // 中间键承接：无面板时隐藏按钮获焦，select 切换 OSD
+            if panel == .none {
+                Button("") {
+                    if replayItem != nil { vlcHolder.view.togglePause(); paused.toggle() }
+                    osdPinned.toggle(); showOSD = true
+                }
+                .opacity(0.01).focused($focus, equals: "player")
             }
         }
         .onMoveCommand { dir in
             guard panel == .none else { return }
-            switch dir {
-            case .up: switchChannel(-1)
-            case .down: switchChannel(1)
-            case .left: panel = .groups
-            case .right: panel = .channels
-            @unknown default: break
+            if replayItem != nil {
+                switch dir {
+                case .left: seek(-30)
+                case .right: seek(30)
+                case .up: stepReplay(-1)
+                case .down: stepReplay(1)
+                @unknown default: break
+                }
+            } else {
+                switch dir {
+                case .up: switchChannel(-1)
+                case .down: switchChannel(1)
+                case .left:
+                    guideGroup = channel.group; guideChannel = channel; panel = .guide
+                case .right: panel = .sources
+                @unknown default: break
+                }
             }
         }
         .onPlayPauseCommand {
-            vlcHolder.view.togglePause(); paused.toggle(); flashOSD()
+            vlcHolder.view.togglePause(); paused.toggle(); showOSD = true
         }
         .onExitCommand {
             if panel != .none { panel = .none; focus = "player" }
-            else if replayURL != nil { replayURL = nil; flashOSD() }
+            else if replayItem != nil { replayItem = nil; paused = false; showOSD = true }
             else { onExit() }
         }
-        .onTapGesture { // 中间键在 tvOS 以 select 形式到达焦点按钮；无面板时由隐藏按钮承接
-        }
-        .background {
-            // 中间键：无面板时打开功能菜单（换源/回看/信息）
-            if panel == .none {
-                Button("") { panel = .menu }
-                    .opacity(0.01).focused($focus, equals: "player")
+        .onChange(of: focus) { _, f in
+            // 节目单焦点联动：聚焦分组/频道即刷新右栏
+            guard panel == .guide, let f else { return }
+            if f.hasPrefix("grp:") {
+                let g = String(f.dropFirst(4))
+                if guideGroup != g {
+                    guideGroup = g
+                    guideChannel = store.groups.first(where: { $0.0 == g })?.1.first
+                }
+            } else if f.hasPrefix("ch:") {
+                let n = String(f.dropFirst(3))
+                if guideChannel?.name != n {
+                    guideChannel = store.channels.first(where: { $0.name == n })
+                }
             }
         }
-        .task(id: channel.id + sourceLabel + (replayURL?.absoluteString ?? "")) {
-            flashOSD()
+        .task(id: channel.id + sourceLabel + (replayItem?.id ?? "")) {
+            showOSD = true
             try? await Task.sleep(nanoseconds: 7_500_000_000)
-            if panel == .none { showOSD = false }
+            if panel == .none && !osdPinned { showOSD = false }
         }
         .task {
             while !Task.isCancelled {
@@ -118,7 +150,18 @@ struct PlayerView: View {
         .onAppear { focus = "player" }
     }
 
-    func flashOSD() { showOSD = true }
+    func seek(_ s: Int32) {
+        vlcHolder.view.seek(s)
+        seekHint = s > 0 ? "快进 30 秒" : "快退 30 秒"
+        Task { try? await Task.sleep(nanoseconds: 1_200_000_000); seekHint = "" }
+    }
+    func stepReplay(_ d: Int) {
+        guard let cur = replayItem else { return }
+        let items = store.sortedReplay(for: channel)
+        guard let i = items.firstIndex(of: cur) else { return }
+        let j = i + d
+        if items.indices.contains(j) { replayItem = items[j]; paused = false }
+    }
     func updateStats() {
         let p = vlcHolder.view.player
         let size = p.videoSize
@@ -131,7 +174,11 @@ struct PlayerView: View {
         case .stopped: state = "已停止"
         default: state = "加载中"
         }
-        stats = "\(state)" + (size.width > 0 ? " · \(Int(size.width))×\(Int(size.height))" : "")
+        stats = state + (size.width > 0 ? " · \(Int(size.width))×\(Int(size.height))" : "")
+    }
+    func playLive(_ ch: Channel) {
+        channel = ch; sourceIndex = 0; replayItem = nil; paused = false
+        panel = .none; focus = "player"
     }
 
     // MARK: OSD
@@ -148,22 +195,31 @@ struct PlayerView: View {
                 LogoView(logo: channel.logo, name: channel.name, w: 150, h: 84)
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 16) {
-                        Text(replayURL != nil ? replayTitle : channel.name)
+                        Text(replayItem.map { "\($0.program)" } ?? channel.name)
                             .font(.largeTitle.bold()).lineLimit(1)
                         Text(sourceLabel).font(.callout.bold())
                             .padding(.horizontal, 12).padding(.vertical, 4)
                             .background(Color.red).clipShape(Capsule())
+                        Text(stats).font(.title3).foregroundStyle(.white.opacity(0.8))
                     }
-                    Text("\(channel.group) · \(stats) · \(channel.sources.count) 源" +
-                         (store.replay(for: channel).isEmpty ? "" : " · 可回看"))
-                        .font(.title3).foregroundStyle(.white.opacity(0.85))
-                    if replayURL == nil, let prog = store.currentProgram(for: channel) {
-                        Text(prog).font(.callout).foregroundStyle(.white.opacity(0.65)).lineLimit(1)
+                    if replayItem == nil {
+                        if let cur = store.currentProgram(for: channel) {
+                            Text("正在播放  \(cur.program)").font(.title3).lineLimit(1)
+                        }
+                        if let nxt = store.nextProgram(for: channel) {
+                            Text("即将播放  \(nxt.program)").font(.callout)
+                                .foregroundStyle(.white.opacity(0.65)).lineLimit(1)
+                        }
+                    } else {
+                        Text("\(channel.name) · 回看").font(.title3)
                     }
-                    Text("上下换台 · 左分组 · 右频道 · 中间菜单(换源/回看/信息) · Menu返回")
+                    Text(replayItem != nil
+                         ? "左右快退/快进30秒 · 上下换集 · 中间暂停 · Menu回直播"
+                         : "上下换台 · 左节目单 · 右换源 · 中间信息 · Menu返回")
                         .font(.callout).foregroundStyle(.white.opacity(0.55))
                 }
                 Spacer()
+                Button("播放信息") { panel = .info }.buttonStyle(.card).opacity(0.9)
             }
             .padding(34)
             .background(.black.opacity(0.55))
@@ -171,7 +227,97 @@ struct PlayerView: View {
         }.padding(46)
     }
 
-    // MARK: Panels
+    // MARK: 节目单三栏（分类 / 频道 / 节目）
+    var guidePanel: some View {
+        let g = guideGroup ?? channel.group
+        let chans = store.groups.first(where: { $0.0 == g })?.1 ?? store.channels
+        let items = store.sortedReplay(for: guideCh)
+        return HStack(spacing: 0) {
+            // 分类
+            VStack(alignment: .leading, spacing: 10) {
+                Text("频道分类").font(.title2.bold()).foregroundStyle(.secondary)
+                ForEach(store.groups, id: \.0) { name, list in
+                    Button { guideGroup = name; guideChannel = list.first } label: {
+                        HStack { Text(name).font(.title3.bold()); Spacer()
+                            Text("\(list.count)").foregroundStyle(.secondary) }
+                        .frame(maxWidth: .infinity).padding(.vertical, 6)
+                    }.buttonStyle(.card).focused($focus, equals: "grp:\(name)")
+                }
+                Spacer()
+                Text("Menu 关闭").font(.callout).foregroundStyle(.secondary)
+            }.padding(36).frame(width: 420)
+            // 频道
+            VStack(alignment: .leading, spacing: 10) {
+                Text(g).font(.title2.bold()).foregroundStyle(.secondary)
+                ScrollView {
+                    VStack(spacing: 8) {
+                        ForEach(chans) { ch in
+                            Button { playLive(ch) } label: {
+                                HStack(spacing: 14) {
+                                    LogoView(logo: ch.logo, name: ch.name, w: 80, h: 46)
+                                    Text(ch.name).font(.title3.bold()).lineLimit(1)
+                                    if ch.name == channel.name && replayItem == nil {
+                                        Image(systemName: "play.fill").foregroundStyle(.red)
+                                    }
+                                    Spacer()
+                                }.frame(maxWidth: .infinity).padding(.vertical, 2)
+                            }.buttonStyle(.card).focused($focus, equals: "ch:\(ch.name)")
+                        }
+                    }
+                }
+            }.padding(36).frame(width: 560)
+            // 节目
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text("\(guideCh.name) 节目单").font(.title2.bold()).foregroundStyle(.secondary)
+                    Spacer()
+                    Button("换源") { channel = guideCh; panel = .sources }.buttonStyle(.card)
+                }
+                Button { playLive(guideCh) } label: {
+                    HStack {
+                        Image(systemName: "dot.radiowaves.left.and.right").foregroundStyle(.red)
+                        Text("直播中\(store.currentProgram(for: guideCh).map { " · \($0.program)" } ?? "")")
+                            .font(.title3.bold()).lineLimit(1)
+                        Spacer()
+                    }.frame(maxWidth: .infinity).padding(.vertical, 6)
+                }.buttonStyle(.card)
+                if items.isEmpty {
+                    Text("该频道暂无回看节目").foregroundStyle(.secondary).padding(.top, 12)
+                    Spacer()
+                } else {
+                    ScrollView {
+                        VStack(spacing: 8) {
+                            ForEach(items.reversed()) { item in
+                                Button {
+                                    if item.isLive { playLive(guideCh) }
+                                    else if item.isPast {
+                                        channel = guideCh; replayItem = item; paused = false
+                                        panel = .none; focus = "player"
+                                    }
+                                } label: {
+                                    HStack(spacing: 14) {
+                                        Text(item.title.split(separator: " ").prefix(2).joined(separator: " "))
+                                            .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+                                        Text(item.program).font(.title3).lineLimit(1)
+                                        Spacer()
+                                        if item.isLive {
+                                            Text("直播中").font(.callout.bold()).foregroundStyle(.red)
+                                        } else if !item.isPast {
+                                            Text("未播").font(.callout).foregroundStyle(.secondary)
+                                        } else {
+                                            Text("回看").font(.callout).foregroundStyle(.secondary)
+                                        }
+                                    }.frame(maxWidth: .infinity).padding(.vertical, 4)
+                                }.buttonStyle(.card)
+                            }
+                        }
+                    }
+                }
+            }.padding(36).frame(maxWidth: .infinity)
+        }
+        .background(.black.opacity(0.78)).ignoresSafeArea()
+    }
+
     func panelShell<Content: View>(title: String, @ViewBuilder content: () -> Content) -> some View {
         HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 14) {
@@ -180,88 +326,22 @@ struct PlayerView: View {
                 Spacer()
                 Text("Menu 关闭").font(.callout).foregroundStyle(.secondary)
             }
-            .padding(44)
-            .frame(width: 720)
-            .frame(maxHeight: .infinity)
+            .padding(44).frame(width: 720).frame(maxHeight: .infinity)
             .background(.black.opacity(0.82))
             Spacer()
         }.ignoresSafeArea()
     }
 
-    var groupPanel: some View {
-        panelShell(title: "分组") {
-            ScrollView {
-                VStack(spacing: 10) {
-                    ForEach(store.groups, id: \.0) { g, chans in
-                        Button {
-                            panelGroup = g; panel = .channels
-                        } label: {
-                            HStack { Text(g).font(.title3.bold()); Spacer()
-                                Text("\(chans.count)").foregroundStyle(.secondary) }
-                            .frame(maxWidth: .infinity).padding(.vertical, 8)
-                        }.buttonStyle(.card)
-                    }
-                }
-            }
-        }
-    }
-
-    var channelPanel: some View {
-        let g = panelGroup ?? channel.group
-        let chans = store.groups.first(where: { $0.0 == g })?.1 ?? store.channels
-        return panelShell(title: g) {
-            ScrollView {
-                VStack(spacing: 10) {
-                    ForEach(chans) { ch in
-                        Button {
-                            channel = ch; sourceIndex = 0; replayURL = nil
-                            panel = .none; focus = "player"
-                        } label: {
-                            HStack(spacing: 16) {
-                                LogoView(logo: ch.logo, name: ch.name, w: 88, h: 50)
-                                Text(ch.name).font(.title3.bold())
-                                if ch.name == channel.name {
-                                    Image(systemName: "play.fill").foregroundStyle(.red)
-                                }
-                                Spacer()
-                                Text("\(ch.sources.count)源").foregroundStyle(.secondary)
-                            }.frame(maxWidth: .infinity).padding(.vertical, 4)
-                        }.buttonStyle(.card)
-                    }
-                }
-            }
-        }
-    }
-
-    var menuPanel: some View {
-        panelShell(title: channel.name) {
-            VStack(spacing: 14) {
-                Button("换源（当前：\(sourceLabel)，共\(channel.sources.count)源）") { panel = .sources }
-                    .buttonStyle(.card)
-                Button("回看（\(store.replay(for: channel).count) 条节目）") { panel = .replay }
-                    .buttonStyle(.card)
-                Button("播放信息") { panel = .info }.buttonStyle(.card)
-                if replayURL != nil {
-                    Button("回到直播") { replayURL = nil; panel = .none; focus = "player" }
-                        .buttonStyle(.card)
-                }
-                Button(paused ? "继续播放" : "暂停") {
-                    vlcHolder.view.togglePause(); paused.toggle(); panel = .none; focus = "player"
-                }.buttonStyle(.card)
-            }
-        }
-    }
-
     var sourcePanel: some View {
-        panelShell(title: "换源") {
+        panelShell(title: "换源 · \(channel.name)") {
             VStack(spacing: 12) {
                 ForEach(Array(channel.sources.enumerated()), id: \.offset) { i, s in
                     Button {
-                        sourceIndex = i; replayURL = nil; panel = .none; focus = "player"
+                        sourceIndex = i; replayItem = nil; panel = .none; focus = "player"
                     } label: {
                         HStack {
                             Text(s.label).font(.title3.bold())
-                            if i == sourceIndex && replayURL == nil {
+                            if i == sourceIndex && replayItem == nil {
                                 Image(systemName: "checkmark.circle.fill").foregroundStyle(.red)
                             }
                             Spacer()
@@ -274,31 +354,6 @@ struct PlayerView: View {
         }
     }
 
-    var replayPanel: some View {
-        let items = Array(store.replay(for: channel).reversed())
-        return panelShell(title: "回看 · \(channel.name)") {
-            if items.isEmpty {
-                Text("该频道暂无回看节目（回看源 8082 覆盖 14 频道）")
-                    .foregroundStyle(.secondary)
-            } else {
-                ScrollView {
-                    VStack(spacing: 10) {
-                        ForEach(items) { item in
-                            Button {
-                                replayURL = item.url; replayTitle = item.title
-                                panel = .none; focus = "player"
-                            } label: {
-                                Text(item.title).font(.title3)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(.vertical, 6)
-                            }.buttonStyle(.card)
-                        }
-                    }
-                }
-            }
-        }
-    }
-
     var infoPanel: some View {
         panelShell(title: "播放信息") {
             VStack(alignment: .leading, spacing: 16) {
@@ -306,6 +361,7 @@ struct PlayerView: View {
                 infoRow("分组", channel.group)
                 infoRow("线路", sourceLabel)
                 infoRow("状态", stats)
+                infoRow("正在播放", replayItem?.program ?? store.currentProgram(for: channel)?.program ?? "-")
                 infoRow("源地址", currentURL.absoluteString)
                 infoRow("可用源", channel.sources.map(\.label).joined(separator: " / "))
                 infoRow("回看", "\(store.replay(for: channel).count) 条")
@@ -324,6 +380,6 @@ struct PlayerView: View {
         let all = store.channels
         guard let i = all.firstIndex(where: { $0.name == channel.name }), !all.isEmpty else { return }
         channel = all[(i + delta + all.count) % all.count]
-        sourceIndex = 0; replayURL = nil; paused = false
+        sourceIndex = 0; replayItem = nil; paused = false; osdPinned = false
     }
 }
