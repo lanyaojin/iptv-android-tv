@@ -186,12 +186,17 @@ struct LogoView: View {
     let logo: String?; let name: String; var w: CGFloat = 110; var h: CGFloat = 62
     var body: some View {
         ZStack {
-            RoundedRectangle(cornerRadius: 10).fill(.white.opacity(0.92))
+            // 深色玻璃底：白色台标不再糊（Liquid Glass 深色材质+描边）
+            RoundedRectangle(cornerRadius: 12)
+                .fill(LinearGradient(colors: [Color(white: 0.22), Color(white: 0.10)],
+                                     startPoint: .top, endPoint: .bottom))
+            RoundedRectangle(cornerRadius: 12)
+                .strokeBorder(.white.opacity(0.28), lineWidth: 1.5)
             if let logo, let u = URL(string: logo) {
-                AsyncImage(url: u) { img in img.resizable().scaledToFit().padding(6) }
-                placeholder: { Text(name).font(.caption.bold()).foregroundStyle(.black).lineLimit(1) }
+                AsyncImage(url: u) { img in img.resizable().scaledToFit().padding(8) }
+                placeholder: { Text(name).font(.caption.bold()).foregroundStyle(.white).lineLimit(1) }
             } else {
-                Text(name).font(.caption.bold()).foregroundStyle(.black).lineLimit(1).padding(4)
+                Text(name).font(.caption.bold()).foregroundStyle(.white).lineLimit(1).padding(4)
             }
         }.frame(width: w, height: h)
     }
@@ -205,7 +210,7 @@ struct ContentView: View {
 
     var body: some View {
         ZStack {
-            LinearGradient(colors: [Color(white: 0.93), Color(white: 0.82)],
+            LinearGradient(colors: [Color(white: 0.88), Color(white: 0.74)],
                            startPoint: .top, endPoint: .bottom).ignoresSafeArea()
             if store.loading {
                 VStack(spacing: 30) {
@@ -222,7 +227,7 @@ struct ContentView: View {
                 VStack(spacing: 18) {
                     // 顶栏：分组 chips + 时钟（APTV 式）
                     HStack(spacing: 14) {
-                        Text("电信TV").font(.system(size: 44, weight: .black)).foregroundStyle(.red)
+                        Text("电信TV").font(.system(size: 38, weight: .black)).foregroundStyle(.red)
                         ForEach(store.groups, id: \.0) { g, chans in
                             Button { selectedGroup = g } label: {
                                 Text("\(g) \(chans.count)").font(.title3.bold()).padding(.horizontal, 8)
@@ -238,16 +243,16 @@ struct ContentView: View {
                             .font(.title2.bold().monospacedDigit()).foregroundStyle(.black)
                             .padding(.vertical, 10).padding(.horizontal, 20)
                             .background(.white.opacity(0.8)).clipShape(RoundedRectangle(cornerRadius: 14))
-                    }.padding(.horizontal, 60).padding(.top, 36)
+                    }.padding(.horizontal, 48).padding(.top, 28)
                     // 预览卡片墙
                     ScrollView {
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 400), spacing: 34)], spacing: 34) {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 300), spacing: 26)], spacing: 26) {
                             ForEach(Array(currentChannels.enumerated()), id: \.element.id) { idx, ch in
                                 Button { playing = ch; lastChannel = ch.name } label: {
                                     VStack(alignment: .leading, spacing: 10) {
                                         ZStack(alignment: .bottomLeading) {
-                                            RoundedRectangle(cornerRadius: 18).fill(.white)
-                                            LogoView(logo: ch.logo, name: ch.name, w: 300, h: 150)
+                                            RoundedRectangle(cornerRadius: 16).fill(Color(white: 0.16))
+                                            LogoView(logo: ch.logo, name: ch.name, w: 210, h: 118)
                                                 .frame(maxWidth: .infinity)
                                             HStack {
                                                 Text(String(format: "%03d", idx + 1))
@@ -263,9 +268,9 @@ struct ContentView: View {
                                                         .clipShape(RoundedRectangle(cornerRadius: 8))
                                                 }
                                             }.padding(12)
-                                        }.frame(height: 225)
+                                        }.frame(height: 168)
                                         HStack(alignment: .firstTextBaseline) {
-                                            Text(ch.name).font(.title2.bold()).foregroundStyle(.black)
+                                            Text(ch.name).font(.title3.bold()).foregroundStyle(.black)
                                                 .lineLimit(2).minimumScaleFactor(0.7)
                                                 .fixedSize(horizontal: false, vertical: true)
                                             Spacer()
@@ -279,7 +284,7 @@ struct ContentView: View {
                                     }
                                 }.buttonStyle(.card)
                             }
-                        }.padding(.horizontal, 60).padding(.vertical, 24)
+                        }.padding(.horizontal, 48).padding(.vertical, 20)
                     }
                 }
             }

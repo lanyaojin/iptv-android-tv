@@ -74,7 +74,7 @@ struct PlayerView: View {
             if !seekHint.isEmpty && panel == .none {
                 Text(seekHint).font(.largeTitle.bold())
                     .padding(.horizontal, 36).padding(.vertical, 18)
-                    .background(.black.opacity(0.6)).clipShape(RoundedRectangle(cornerRadius: 20))
+                    .background(.ultraThinMaterial).clipShape(RoundedRectangle(cornerRadius: 20))
             }
             switch panel {
             case .guide: guidePanel
@@ -188,15 +188,15 @@ struct PlayerView: View {
                 Spacer()
                 Text(Date.now, format: .dateTime.hour().minute())
                     .font(.title3.bold()).padding(14)
-                    .background(.black.opacity(0.5)).clipShape(RoundedRectangle(cornerRadius: 12))
+                    .background(.ultraThinMaterial).clipShape(RoundedRectangle(cornerRadius: 12))
             }
             Spacer()
-            HStack(spacing: 24) {
-                LogoView(logo: channel.logo, name: channel.name, w: 150, h: 84)
+            HStack(spacing: 18) {
+                LogoView(logo: channel.logo, name: channel.name, w: 112, h: 64)
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 16) {
                         Text(replayItem.map { "\($0.program)" } ?? channel.name)
-                            .font(.largeTitle.bold()).lineLimit(1)
+                            .font(.title.bold()).foregroundStyle(.white).lineLimit(1)
                         Text(sourceLabel).font(.callout.bold())
                             .padding(.horizontal, 12).padding(.vertical, 4)
                             .background(Color.red).clipShape(Capsule())
@@ -204,14 +204,14 @@ struct PlayerView: View {
                     }
                     if replayItem == nil {
                         if let cur = store.currentProgram(for: channel) {
-                            Text("正在播放  \(cur.program)").font(.title3).lineLimit(1)
+                            Text("正在播放  \(cur.program)").font(.body).foregroundStyle(.white).lineLimit(1)
                         }
                         if let nxt = store.nextProgram(for: channel) {
                             Text("即将播放  \(nxt.program)").font(.callout)
                                 .foregroundStyle(.white.opacity(0.65)).lineLimit(1)
                         }
                     } else {
-                        Text("\(channel.name) · 回看").font(.title3)
+                        Text("\(channel.name) · 回看").font(.body).foregroundStyle(.white)
                     }
                     Text(replayItem != nil
                          ? "左右快退/快进30秒 · 上下换集 · 中间暂停 · Menu回直播"
@@ -221,10 +221,12 @@ struct PlayerView: View {
                 Spacer()
                 Button("播放信息") { panel = .info }.buttonStyle(.card).opacity(0.9)
             }
-            .padding(34)
-            .background(.black.opacity(0.55))
-            .clipShape(RoundedRectangle(cornerRadius: 24))
-        }.padding(46)
+            .padding(22)
+            .background(.ultraThinMaterial.opacity(0.85))
+            .background(.black.opacity(0.28))
+            .clipShape(RoundedRectangle(cornerRadius: 20))
+            .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(.white.opacity(0.25), lineWidth: 1))
+        }.padding(36)
     }
 
     // MARK: 节目单三栏（分类 / 频道 / 节目）
@@ -235,26 +237,26 @@ struct PlayerView: View {
         return HStack(spacing: 0) {
             // 分类
             VStack(alignment: .leading, spacing: 10) {
-                Text("频道分类").font(.title2.bold()).foregroundStyle(.secondary)
+                Text("频道分类").font(.title2.bold()).foregroundStyle(.white.opacity(0.75))
                 ForEach(store.groups, id: \.0) { name, list in
                     Button { guideGroup = name; guideChannel = list.first } label: {
                         HStack { Text(name).font(.title3.bold()); Spacer()
-                            Text("\(list.count)").foregroundStyle(.secondary) }
+                            Text("\(list.count)").foregroundStyle(.white.opacity(0.75)) }
                         .frame(maxWidth: .infinity).padding(.vertical, 6)
                     }.buttonStyle(.card).focused($focus, equals: "grp:\(name)")
                 }
                 Spacer()
-                Text("Menu 关闭").font(.callout).foregroundStyle(.secondary)
-            }.padding(36).frame(width: 420)
+                Text("Menu 关闭").font(.callout).foregroundStyle(.white.opacity(0.75))
+            }.padding(24).frame(width: 250)
             // 频道
             VStack(alignment: .leading, spacing: 10) {
-                Text(g).font(.title2.bold()).foregroundStyle(.secondary)
+                Text(g).font(.title2.bold()).foregroundStyle(.white.opacity(0.75))
                 ScrollView {
                     VStack(spacing: 8) {
                         ForEach(chans) { ch in
                             Button { playLive(ch) } label: {
                                 HStack(spacing: 14) {
-                                    LogoView(logo: ch.logo, name: ch.name, w: 80, h: 46)
+                                    LogoView(logo: ch.logo, name: ch.name, w: 72, h: 42)
                                     Text(ch.name).font(.title3.bold()).lineLimit(1)
                                     if ch.name == channel.name && replayItem == nil {
                                         Image(systemName: "play.fill").foregroundStyle(.red)
@@ -265,11 +267,11 @@ struct PlayerView: View {
                         }
                     }
                 }
-            }.padding(36).frame(width: 560)
+            }.padding(24).frame(width: 430)
             // 节目
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    Text("\(guideCh.name) 节目单").font(.title2.bold()).foregroundStyle(.secondary)
+                    Text("\(guideCh.name) 节目单").font(.title2.bold()).foregroundStyle(.white.opacity(0.75))
                     Spacer()
                     Button("换源") { channel = guideCh; panel = .sources }.buttonStyle(.card)
                 }
@@ -282,7 +284,7 @@ struct PlayerView: View {
                     }.frame(maxWidth: .infinity).padding(.vertical, 6)
                 }.buttonStyle(.card)
                 if items.isEmpty {
-                    Text("该频道暂无回看节目").foregroundStyle(.secondary).padding(.top, 12)
+                    Text("该频道暂无回看节目").foregroundStyle(.white.opacity(0.75)).padding(.top, 12)
                     Spacer()
                 } else {
                     ScrollView {
@@ -297,15 +299,15 @@ struct PlayerView: View {
                                 } label: {
                                     HStack(spacing: 14) {
                                         Text(item.title.split(separator: " ").prefix(2).joined(separator: " "))
-                                            .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+                                            .font(.callout.monospacedDigit()).foregroundStyle(.white.opacity(0.75))
                                         Text(item.program).font(.title3).lineLimit(1)
                                         Spacer()
                                         if item.isLive {
                                             Text("直播中").font(.callout.bold()).foregroundStyle(.red)
                                         } else if !item.isPast {
-                                            Text("未播").font(.callout).foregroundStyle(.secondary)
+                                            Text("未播").font(.callout).foregroundStyle(.white.opacity(0.75))
                                         } else {
-                                            Text("回看").font(.callout).foregroundStyle(.secondary)
+                                            Text("回看").font(.callout).foregroundStyle(.white.opacity(0.75))
                                         }
                                     }.frame(maxWidth: .infinity).padding(.vertical, 4)
                                 }.buttonStyle(.card)
@@ -313,9 +315,9 @@ struct PlayerView: View {
                         }
                     }
                 }
-            }.padding(36).frame(maxWidth: .infinity)
+            }.padding(24).frame(maxWidth: .infinity)
         }
-        .background(.black.opacity(0.78)).ignoresSafeArea()
+        .background(.ultraThinMaterial.opacity(0.9)).background(.black.opacity(0.42)).ignoresSafeArea()
     }
 
     func panelShell<Content: View>(title: String, @ViewBuilder content: () -> Content) -> some View {
@@ -324,10 +326,10 @@ struct PlayerView: View {
                 Text(title).font(.largeTitle.bold())
                 content()
                 Spacer()
-                Text("Menu 关闭").font(.callout).foregroundStyle(.secondary)
+                Text("Menu 关闭").font(.callout).foregroundStyle(.white.opacity(0.75))
             }
-            .padding(44).frame(width: 720).frame(maxHeight: .infinity)
-            .background(.black.opacity(0.82))
+            .padding(32).frame(width: 620).frame(maxHeight: .infinity)
+            .background(.ultraThinMaterial.opacity(0.9)).background(.black.opacity(0.45))
             Spacer()
         }.ignoresSafeArea()
     }
@@ -349,7 +351,7 @@ struct PlayerView: View {
                     }.buttonStyle(.card)
                 }
                 Text("默认=转码AAC · GOP快切=8084缓存 · 直连原始=4022")
-                    .font(.callout).foregroundStyle(.secondary)
+                    .font(.callout).foregroundStyle(.white.opacity(0.75))
             }
         }
     }
@@ -370,7 +372,7 @@ struct PlayerView: View {
     }
     func infoRow(_ k: String, _ v: String) -> some View {
         HStack(alignment: .top, spacing: 18) {
-            Text(k).foregroundStyle(.secondary).frame(width: 130, alignment: .leading)
+            Text(k).foregroundStyle(.white.opacity(0.75)).frame(width: 130, alignment: .leading)
             Text(v).font(.title3).lineLimit(3)
             Spacer()
         }
