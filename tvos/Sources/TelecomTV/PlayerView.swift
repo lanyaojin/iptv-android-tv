@@ -430,10 +430,10 @@ struct PlayerView: View {
                 Text(Date.now, format: .dateTime.hour().minute())
                     .font(.title3.weight(.semibold).monospacedDigit())
                     .foregroundStyle(TVTheme.primary).padding(14)
-                    .background(.thinMaterial.opacity(0.92))
-                    .background(.black.opacity(0.62))
+                    .background(.ultraThinMaterial.opacity(0.45))
+                    .background(.black.opacity(0.38))
                     .clipShape(RoundedRectangle(cornerRadius: 12))
-            }
+            }.padding(36)
             Spacer()
             HStack(spacing: 18) {
                 LogoView(logo: channel.logo, name: channel.name, w: 112, h: 64)
@@ -467,12 +467,13 @@ struct PlayerView: View {
                 Spacer()
                 Button("播放信息") { panel = .info }.buttonStyle(.card).opacity(0.9)
             }
-            .padding(22)
-            .background(.thinMaterial.opacity(0.92))
-            .background(.black.opacity(0.62))
-            .clipShape(RoundedRectangle(cornerRadius: 20))
-            .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(.white.opacity(0.22), lineWidth: 1))
-        }.padding(36)
+            // v22 OSD 信息框延伸到两头全宽半透明：无圆角无左右边距，内容内边距留白
+            .padding(.horizontal, 48).padding(.vertical, 22)
+            .frame(maxWidth: .infinity)
+            .background(.ultraThinMaterial.opacity(0.45))
+            .background(.black.opacity(0.38))
+            .overlay(alignment: .top) { Rectangle().fill(.white.opacity(0.22)).frame(height: 1) }
+        }
     }
 
     // MARK: 节目单三栏（分类 / 频道 / 节目）
