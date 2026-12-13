@@ -32,6 +32,9 @@ final class VLCView: UIView {
     private(set) var targetURL: URL?      // 当前正在播/正在等的目标（幂等判据）
     private var timer: Timer?
     private var stallNotified = false
+    private var isPausedByUser = false
+    private var preloadInFlight: Set<URL> = []
+    private var preloadCooldown: [URL: Date] = [:]
     var player: VLCMediaPlayer { players[active] }
     var hasFirstFrame: Bool { player.isPlaying && player.videoSize.width > 0 }
     // 回调：首帧到达 / 长时间无首帧或播放错误（上层切备源或重试）
@@ -80,6 +83,7 @@ final class VLCView: UIView {
         if targetURL == url { return }
         targetURL = url
         stallNotified = false
+        isPausedByUser = false
         let standby = 1 - active
         players[standby].stop()
         players[standby].media = media(url)
@@ -120,7 +124,7 @@ final class VLCView: UIView {
         timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] t in
             guard let self, self.targetURL == url else { t.invalidate(); return }
             let pl = self.player
-            if pl.state == .paused { badWaited = 0; return }
+            if self.isPausedByUser || pl.state == .paused { t.invalidate(); return }
             if pl.isPlaying && pl.videoSize.width > 0 { badWaited = 0; return }
             badWaited += 0.5
             if badWaited > 6.0 && !self.stallNotified {
@@ -140,10 +144,18 @@ final class VLCView: UIView {
         return URLSession(configuration: cfg, delegate: PreloadDelegate.shared, delegateQueue: nil)
     }()
     func preload(_ urls: [URL]) {
-        for u in urls {
+        // 预热管理去重：同 URL 在飞/30 秒冷却内不重复触发；取消旧的无关预热由冷却表自然过期清理
+        let now = Date()
+        preloadCooldown = preloadCooldown.filter { now.timeIntervalSince($0.value) < 30 }
+        for u in Set(urls) {
+            if u == targetURL || preloadInFlight.contains(u) { continue }
+            if let last = preloadCooldown[u], now.timeIntervalSince(last) < 30 { continue }
+            preloadInFlight.insert(u); preloadCooldown[u] = now
             let task = Self.preloadSession.dataTask(with: u)
             task.resume()
-            DispatchQueue.global().asyncAfter(deadline: .now() + 0.8) { task.cancel() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+                task.cancel(); self?.preloadInFlight.remove(u)
+            }
         }
     }
     func forceReplay(_ url: URL) {
@@ -152,8 +164,25 @@ final class VLCView: UIView {
         targetURL = nil
         play(url)
     }
-    func stop() { timer?.invalidate(); targetURL = nil; players.forEach { $0.stop() } }
-    func togglePause() { player.isPlaying ? player.pause() : player.play() }
+    func stop() {
+        // stop 解绑回调：防旧播放器/定时器回调引用已退出页面（weak self 之外再断引用链）
+        timer?.invalidate(); timer = nil
+        onFirstFrame = nil; onStalled = nil
+        targetURL = nil; isPausedByUser = false
+        preloadInFlight.removeAll()
+        players.forEach { $0.stop(); $0.media = nil; $0.delegate = nil }
+    }
+    func setPaused(_ paused: Bool) {
+        isPausedByUser = paused
+        if paused {
+            timer?.invalidate(); timer = nil  // watchdog 暂停即停，不再空转轮询
+            player.pause()
+        } else {
+            player.play()
+            if let url = targetURL { stallNotified = false; startWatchdog(url) }
+        }
+    }
+    func togglePause() { setPaused(!isPausedByUser) }
     func seek(_ seconds: Double) {
         if seconds >= 0 { player.jumpForward(seconds) } else { player.jumpBackward(-seconds) }
     }
@@ -188,6 +217,8 @@ struct PlayerView: View {
     @State var guideChannel: Channel?
     @State var connecting = true
     @State var stallCount = 0
+    @State var stallRetryTask: Task<Void, Never>?
+    @State var seekHintTask: Task<Void, Never>?
     @StateObject var vlcHolder = VLCHolder()
     @AppStorage("enhanceQuality") var enhanceQuality = true
     @AppStorage("enhanceFrame") var enhanceFrame = true
@@ -311,21 +342,32 @@ struct PlayerView: View {
         .onAppear {
             vlcHolder.view.enhanceQuality = enhanceQuality
             vlcHolder.view.enhanceFrame = enhanceFrame
-            vlcHolder.view.onFirstFrame = { _ in
+            let holder = vlcHolder
+            holder.view.onFirstFrame = { [weak holder] _ in
+                guard holder != nil else { return }
                 DispatchQueue.main.async { connecting = false; stallCount = 0 }
             }
-            vlcHolder.view.onStalled = { _ in
+            holder.view.onStalled = { [weak holder] _ in
+                guard holder != nil else { return }
                 DispatchQueue.main.async { handleStall() }
             }
             if vlcHolder.view.hasFirstFrame { connecting = false }
             focus = "player"; preloadNeighbors()
         }
-        .onChange(of: channel.id) { _, _ in preloadNeighbors(); onChannelChange(channel) }
+        .onDisappear {
+            stallRetryTask?.cancel(); stallRetryTask = nil
+            seekHintTask?.cancel(); seekHintTask = nil
+            vlcHolder.view.stop()
+        }
+        .onChange(of: channel.id) { _, _ in
+            stallRetryTask?.cancel(); stallRetryTask = nil
+            preloadNeighbors(); onChannelChange(channel)
+        }
         .onChange(of: scenePhase) { _, phase in
             // Apple TV 睡眠唤醒/回前台：直播流已过期、播放器多已被系统停掉，
             // 强制重载当前频道直播（回看则重载回看），不再停在黑屏。
             if phase == .active {
-                paused = false
+                paused = false; stallRetryTask?.cancel()
                 connecting = true
                 vlcHolder.view.forceReplay(currentURL)
             }
@@ -346,16 +388,21 @@ struct PlayerView: View {
         } else {
             sourceIndex = 0
             let url = currentURL
-            Task {
+            stallRetryTask?.cancel()
+            stallRetryTask = Task {
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
-                if currentURL == url { vlcHolder.view.forceReplay(url) }
+                if !Task.isCancelled && currentURL == url { vlcHolder.view.forceReplay(url) }
             }
         }
     }
     func seek(_ s: Double) {
         vlcHolder.view.seek(s)
         seekHint = s > 0 ? "快进 30 秒" : "快退 30 秒"
-        Task { try? await Task.sleep(nanoseconds: 1_200_000_000); seekHint = "" }
+        seekHintTask?.cancel()
+        seekHintTask = Task {
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            if !Task.isCancelled { seekHint = "" }
+        }
     }
     func stepReplay(_ d: Int) {
         guard let cur = replayItem else { return }
