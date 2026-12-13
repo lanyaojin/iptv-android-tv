@@ -189,8 +189,8 @@ struct PlayerView: View {
     @State var connecting = true
     @State var stallCount = 0
     @StateObject var vlcHolder = VLCHolder()
-    @AppStorage("enhanceQualityV11") var enhanceQuality = false
-    @AppStorage("enhanceFrameV11") var enhanceFrame = false
+    @AppStorage("enhanceQuality") var enhanceQuality = true
+    @AppStorage("enhanceFrame") var enhanceFrame = true
     @FocusState var focus: String?
     @Environment(\.scenePhase) var scenePhase
 
@@ -572,8 +572,8 @@ struct PlayerView: View {
                 Text("默认=GOP快切8086(AAC增益) · 转码AAC=8081 · 直连原始=4022")
                     .font(.callout.weight(.medium)).foregroundStyle(TVTheme.tertiary)
                 Divider().padding(.vertical, 8)
-                enhanceToggle("画质增强", "对比 · 饱和（默认关）", $enhanceQuality)
-                enhanceToggle("帧率增强", "去隔行（默认关）", $enhanceFrame)
+                enhanceToggle("画质增强", "对比 · 饱和", $enhanceQuality)
+                enhanceToggle("帧率增强", "去隔行", $enhanceFrame)
             }
         }
     }

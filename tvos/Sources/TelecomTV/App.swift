@@ -20,11 +20,12 @@ struct Channel: Identifiable, Hashable {
     var sources: [Source]
     var url: URL { sources.first!.url }
     // 当前节目截图（PVE 8085 抓帧，缓存120秒），失败回退台标
-    var snapshotURL: URL? {
+    // 截图按分钟桶更新：只保留最新一帧，旧桶由 URLCache 上限(16MB内存/32MB磁盘)自动淘汰
+    func snapshotURL(bucket: Int) -> URL? {
         for src in sources {
             let a = src.url.absoluteString
             if let r = a.range(of: "/rtp/") {
-                return URL(string: "http://192.168.6.2:8085/snap/rtp/" + String(a[r.upperBound...]))
+                return URL(string: "http://192.168.6.2:8085/snap/rtp/" + String(a[r.upperBound...]) + "?t=\(bucket)")
             }
         }
         return nil
@@ -248,6 +249,7 @@ struct ContentView: View {
     @AppStorage("lastChannel") var lastChannel = ""
     @State var pendingChannel = ""
     @State var didAutoOpen = false
+    @State var snapBucket = Int(Date().timeIntervalSince1970 / 60)
 
     var body: some View {
         ZStack {
@@ -296,7 +298,7 @@ struct ContentView: View {
                                                 .fill(Color(white: 0.30))
                                                 .overlay(RoundedRectangle(cornerRadius: 16)
                                                     .strokeBorder(.white.opacity(0.35), lineWidth: 1))
-                                            if let snap = ch.snapshotURL {
+                                            if let snap = ch.snapshotURL(bucket: snapBucket) {
                                                 AsyncImage(url: snap) { phase in
                                                     if let img = phase.image {
                                                         img.resizable().scaledToFill()
@@ -347,6 +349,12 @@ struct ContentView: View {
             }
         }
         .task { await store.load(); openPending(); openLastChannel() }
+        .task { // 首页截图每分钟更新最新帧，播放中不刷省资源
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 60_000_000_000)
+                if playing == nil { snapBucket = Int(Date().timeIntervalSince1970 / 60) }
+            }
+        }
         .onOpenURL { url in
             // Top Shelf 点击频道直达直播
             pendingChannel = url.lastPathComponent.removingPercentEncoding ?? url.lastPathComponent
