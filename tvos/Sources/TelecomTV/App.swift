@@ -23,7 +23,7 @@ struct Channel: Identifiable, Hashable {
         for src in sources {
             let a = src.url.absoluteString
             if let r = a.range(of: "/rtp/") {
-                return URL(string: "http://192.168.6.2:8085/snap/rtp/" + String(a[r.upperBound...]))
+                return URL(string: "http://192.168.6.2:8085/snap/rtp/" + String(a[r.upperBound...]) + "?t=\(Int(Date().timeIntervalSince1970 / 30))")
             }
         }
         return nil
@@ -319,17 +319,17 @@ struct ContentView: View {
                                                 }
                                             }.padding(12)
                                         }.frame(height: 168)
-                                        HStack(alignment: .firstTextBaseline) {
+                                        HStack(alignment: .firstTextBaseline, spacing: 12) {
                                             Text(ch.name).font(.title3.weight(.semibold)).foregroundStyle(.black)
                                                 .lineLimit(2).minimumScaleFactor(0.7)
                                                 .fixedSize(horizontal: false, vertical: true)
                                             Spacer()
                                             Text("\(ch.sources.count)源").font(.callout.weight(.medium))
                                                 .foregroundStyle(.black.opacity(0.62))
-                                        }
+                                        }.padding(.horizontal, 8)
                                         if let prog = store.currentProgram(for: ch) {
                                             Text(prog.program).font(.callout.weight(.medium)).foregroundStyle(.black.opacity(0.62))
-                                                .lineLimit(1)
+                                                .lineLimit(1).padding(.horizontal, 8)
                                         }
                                     }
                                 }.buttonStyle(.card)

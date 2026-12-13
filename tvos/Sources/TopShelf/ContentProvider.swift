@@ -15,7 +15,10 @@ final class ContentProvider: TVTopShelfContentProvider {
         }
         let section = TVTopShelfItemCollection(items: items)
         section.title = "电信TV · 正在直播"
-        return TVTopShelfSectionedContent(sections: [section])
+        let content = TVTopShelfSectionedContent(sections: [section])
+        // 动态预览：60秒过期，系统重新拉取最新频道截图（TopShelf不支持视频播放，用实时抓帧近似）
+        content.expirationDate = Date().addingTimeInterval(60)
+        return content
     }
 
     struct Ch { let name: String; let snapshot: URL? }
@@ -31,7 +34,7 @@ final class ContentProvider: TVTopShelfContentProvider {
             } else if line.hasPrefix("http"), !name.isEmpty {
                 var snap: URL?
                 if let r = line.range(of: "/rtp/") {
-                    snap = URL(string: "http://192.168.6.2:8085/snap/rtp/" + String(line[r.upperBound...]))
+                    snap = URL(string: "http://192.168.6.2:8085/snap/rtp/" + String(line[r.upperBound...]) + "?t=\(Int(Date().timeIntervalSince1970 / 30))")
                 }
                 result.append(Ch(name: name, snapshot: snap)); name = ""
                 if result.count >= 12 { break }
@@ -40,8 +43,11 @@ final class ContentProvider: TVTopShelfContentProvider {
         return result.isEmpty ? fallback : result
     }
     static var fallback: [Ch] {
-        ["CCTV1","CCTV2","CCTV3","CCTV4","CCTV5","CCTV6","CCTV8","CCTV13"].map {
-            Ch(name: $0, snapshot: URL(string: "http://192.168.6.2:8080/logos/\($0).png"))
+        // 订阅拉取失败时用已知央视截图兜底，避免预览空白
+        [("CCTV1","238.1.78.166:7200"),("CCTV2","238.1.78.235:7752"),
+         ("CCTV3","238.1.78.170:7232"),("CCTV5","238.1.78.171:7240"),
+         ("CCTV6","238.1.78.172:7248"),("CCTV8","238.1.78.173:7256")].map {
+            Ch(name: $0.0, snapshot: URL(string: "http://192.168.6.2:8085/snap/rtp/\($0.1)?t=\(Int(Date().timeIntervalSince1970 / 30))"))
         }
     }
 }
