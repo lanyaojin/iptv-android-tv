@@ -485,7 +485,7 @@ struct PlayerView: View {
         return HStack(spacing: 0) {
             // 分类
             VStack(alignment: .leading, spacing: 10) {
-                Text("分类").font(.title2.bold()).foregroundStyle(TVTheme.secondary).padding(.leading, 8)
+                Text("分类").font(.title2.bold()).foregroundStyle(TVTheme.primary).padding(.horizontal,16).padding(.vertical,6).background(Color.black.opacity(0.5)).clipShape(Capsule())
                 ForEach(store.groups, id: \.0) { name, list in
                     Button { guideGroup = name; guideChannel = list.first } label: {
                         HStack(spacing: 12) {
@@ -495,7 +495,7 @@ struct PlayerView: View {
                             Text("\(list.count)").font(.callout.weight(.medium).monospacedDigit())
                                 .foregroundStyle(.secondary)
                         }
-                        .frame(maxWidth: .infinity).padding(.horizontal, 22).padding(.vertical, 8)
+                        .frame(maxWidth: .infinity).padding(.horizontal, 22).padding(.vertical, 8).background(Color.black.opacity(0.45)).clipShape(RoundedRectangle(cornerRadius: 14))
                     }.buttonStyle(.card).focused($focus, equals: "grp:\(name)")
                 }
                 Spacer()
@@ -503,7 +503,7 @@ struct PlayerView: View {
             }.padding(24).frame(width: 310)
             // 频道
             VStack(alignment: .leading, spacing: 10) {
-                Text(g).font(.title2.bold()).foregroundStyle(TVTheme.secondary).padding(.leading, 8)
+                Text(g).font(.title2.bold()).foregroundStyle(TVTheme.primary).padding(.horizontal,16).padding(.vertical,6).background(Color.black.opacity(0.5)).clipShape(Capsule())
                 ScrollView {
                     LazyVStack(spacing: 8) {
                         ForEach(chans) { ch in
@@ -516,7 +516,7 @@ struct PlayerView: View {
                                         Image(systemName: "play.fill").foregroundStyle(TVTheme.live)
                                     }
                                     Spacer()
-                                }.frame(maxWidth: .infinity).padding(.horizontal, 18).padding(.vertical, 4)
+                                }.frame(maxWidth: .infinity).padding(.horizontal, 18).padding(.vertical, 4).background(Color.black.opacity(0.45)).clipShape(RoundedRectangle(cornerRadius: 14))
                             }.buttonStyle(.card).focused($focus, equals: "ch:\(ch.name)")
                         }
                     }
@@ -525,7 +525,7 @@ struct PlayerView: View {
             // 节目
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    Text("\(guideCh.name) 节目单").font(.title2.bold()).foregroundStyle(TVTheme.secondary).padding(.leading, 8)
+                    Text("\(guideCh.name) 节目单").font(.title2.bold()).foregroundStyle(TVTheme.primary).padding(.horizontal,16).padding(.vertical,6).background(Color.black.opacity(0.5)).clipShape(Capsule())
                     Spacer()
                     Button("换源") { channel = guideCh; panel = .sources }.buttonStyle(.card)
                 }
@@ -535,7 +535,7 @@ struct PlayerView: View {
                         Text("直播中\(store.currentProgram(for: guideCh).map { " · \($0.program)" } ?? "")")
                             .font(.title3.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
                         Spacer()
-                    }.frame(maxWidth: .infinity).padding(.horizontal, 22).padding(.vertical, 8)
+                    }.frame(maxWidth: .infinity).padding(.horizontal, 22).padding(.vertical, 8).background(Color.black.opacity(0.45)).clipShape(RoundedRectangle(cornerRadius: 14))
                 }.buttonStyle(.card)
                 if items.isEmpty {
                     Text("该频道暂无回看节目")
@@ -566,7 +566,7 @@ struct PlayerView: View {
                                         } else {
                                             Text("回看").font(.callout.weight(.medium)).foregroundStyle(.secondary)
                                         }
-                                    }.frame(maxWidth: .infinity).padding(.horizontal, 22).padding(.vertical, 6)
+                                    }.frame(maxWidth: .infinity).padding(.horizontal, 22).padding(.vertical, 6).background(Color.black.opacity(0.45)).clipShape(RoundedRectangle(cornerRadius: 14))
                                 }.buttonStyle(.card)
                             }
                         }
@@ -574,19 +574,19 @@ struct PlayerView: View {
                 }
             }.padding(24).frame(maxWidth: .infinity)
         }
-        .background(.thinMaterial.opacity(0.88)).background(.black.opacity(0.58)).ignoresSafeArea()
+        .background(.ultraThinMaterial.opacity(0.30)).background(.black.opacity(0.18)).ignoresSafeArea() // v21 整体恢复透明，只加深文字长条框
     }
 
     func panelShell<Content: View>(title: String, @ViewBuilder content: () -> Content) -> some View {
         HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 14) {
-                Text(title).font(.largeTitle.bold()).foregroundStyle(TVTheme.primary).padding(.leading, 8)
+                Text(title).font(.largeTitle.bold()).foregroundStyle(TVTheme.primary).padding(.horizontal,20).padding(.vertical,8).background(Color.black.opacity(0.5)).clipShape(Capsule())
                 content()
                 Spacer()
                 Text("Menu 关闭").font(.callout.weight(.medium)).foregroundStyle(TVTheme.tertiary).padding(.leading, 8)
             }
             .padding(32).frame(width: 620).frame(maxHeight: .infinity)
-            .background(.thinMaterial.opacity(0.88)).background(.black.opacity(0.58))
+            .background(.ultraThinMaterial.opacity(0.30)).background(.black.opacity(0.18)) // v21 整体恢复透明
             Spacer()
         }.ignoresSafeArea()
     }
@@ -604,7 +604,7 @@ struct PlayerView: View {
                                 Image(systemName: "checkmark.circle.fill").foregroundStyle(TVTheme.accent)
                             }
                             Spacer()
-                        }.frame(maxWidth: .infinity).padding(.horizontal, 22).padding(.vertical, 10)
+                        }.frame(maxWidth: .infinity).padding(.horizontal, 22).padding(.vertical, 10).background(Color.black.opacity(0.45)).clipShape(RoundedRectangle(cornerRadius: 14))
                     }.buttonStyle(.card)
                 }
                 Text("默认=高清8081(AAC增益) · GOP快切8086备选 · 直连原始=4022")
@@ -633,7 +633,7 @@ struct PlayerView: View {
                     .padding(.horizontal, 18).padding(.vertical, 6)
                     .background(binding.wrappedValue ? TVTheme.accent : Color.white.opacity(0.25))
                     .foregroundStyle(TVTheme.primary).clipShape(Capsule())
-            }.frame(maxWidth: .infinity).padding(.horizontal, 22).padding(.vertical, 10)
+            }.frame(maxWidth: .infinity).padding(.horizontal, 22).padding(.vertical, 10).background(Color.black.opacity(0.45)).clipShape(RoundedRectangle(cornerRadius: 14))
         }.buttonStyle(.card)
     }
 
@@ -659,7 +659,7 @@ struct PlayerView: View {
                 .frame(width: 130, alignment: .leading)
             Text(v).font(.title3.weight(.semibold)).foregroundStyle(TVTheme.primary).lineLimit(3)
             Spacer()
-        }
+        }.padding(.horizontal,18).padding(.vertical,10).background(Color.black.opacity(0.45)).clipShape(RoundedRectangle(cornerRadius: 14))
     }
 
     func preloadNeighbors() {

@@ -22,6 +22,14 @@ final class ContentProvider: TVTopShelfContentProvider {
             item.playAction = item.displayAction
             return item
         }
+        // v21 深查：扩展保留但无预览。静态图在包内且 Info.plist TVTopShelfImage 正确，
+        // 动态条目一旦返回、图片却拉不到（扩展缺本地网络说明/8085慢），系统显示空白并
+        // 覆盖静态图。先探活首图，失败返回 nil 让系统回退静态 Top Shelf 图兜底。
+        if let first = channels.first?.snapshot {
+            var req = URLRequest(url: first); req.timeoutInterval = 4
+            let ok = (try? await URLSession.shared.data(for: req)).map { $0.0.count > 10000 } ?? false
+            if !ok { return nil }
+        } else { return nil }
         let section = TVTopShelfItemCollection(items: items)
         section.title = "电信TV · 正在直播"
         // 动态预览：30分钟过期后系统重拉最新截图（TopShelf不支持视频，用实时抓帧近似）

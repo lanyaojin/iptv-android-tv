@@ -34,8 +34,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.ying.iptv.tvos
-        MARKETING_VERSION: "20.0.0"
-        CURRENT_PROJECT_VERSION: "20"
+        MARKETING_VERSION: "21.0.0"
+        CURRENT_PROJECT_VERSION: "21"
         TARGETED_DEVICE_FAMILY: "3"
         SWIFT_VERSION: "5.0"
         ASSETCATALOG_COMPILER_APPICON_NAME: "App Icon & Top Shelf Image"
@@ -54,14 +54,15 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
+        NSLocalNetworkUsageDescription: 连接家中 IPTV 服务器获取频道预览图
         NSExtension:
           NSExtensionPointIdentifier: com.apple.tv-top-shelf
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).ContentProvider
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.ying.iptv.tvos.TopShelf
-        MARKETING_VERSION: "20.0.0"
-        CURRENT_PROJECT_VERSION: "20"
+        MARKETING_VERSION: "21.0.0"
+        CURRENT_PROJECT_VERSION: "21"
         TARGETED_DEVICE_FAMILY: "3"
         SWIFT_VERSION: "5.0"
         CODE_SIGNING_ALLOWED: "NO"
