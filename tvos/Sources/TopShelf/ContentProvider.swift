@@ -7,6 +7,7 @@ final class ContentProvider: TVTopShelfContentProvider {
         let items: [TVTopShelfSectionedItem] = channels.map { ch in
             let item = TVTopShelfSectionedItem(identifier: ch.name)
             item.title = ch.name
+            item.expirationDate = Date().addingTimeInterval(60)
             item.imageShape = .hdtv
             if let snap = ch.snapshot { item.setImageURL(snap, for: .screenScale1x); item.setImageURL(snap, for: .screenScale2x) }
             item.displayAction = TVTopShelfAction(url: URL(string: "telecomtv://channel/\(ch.name.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? ch.name)")!)
@@ -15,10 +16,8 @@ final class ContentProvider: TVTopShelfContentProvider {
         }
         let section = TVTopShelfItemCollection(items: items)
         section.title = "电信TV · 正在直播"
-        let content = TVTopShelfSectionedContent(sections: [section])
-        // 动态预览：60秒过期，系统重新拉取最新频道截图（TopShelf不支持视频播放，用实时抓帧近似）
-        content.expirationDate = Date().addingTimeInterval(60)
-        return content
+        // 动态预览：item 60秒过期，系统重新拉取最新频道截图（TopShelf不支持视频，用实时抓帧近似）
+        return TVTopShelfSectionedContent(sections: [section])
     }
 
     struct Ch { let name: String; let snapshot: URL? }
