@@ -2,6 +2,7 @@ import SwiftUI
 
 @main
 struct TelecomTVApp: App {
+    init() { URLCache.shared = URLCache(memoryCapacity: 16<<20, diskCapacity: 32<<20) }
     var body: some Scene { WindowGroup { ContentView() } }
 }
 
@@ -23,7 +24,7 @@ struct Channel: Identifiable, Hashable {
         for src in sources {
             let a = src.url.absoluteString
             if let r = a.range(of: "/rtp/") {
-                return URL(string: "http://192.168.6.2:8085/snap/rtp/" + String(a[r.upperBound...]) + "?t=\(Int(Date().timeIntervalSince1970 / 30))")
+                return URL(string: "http://192.168.6.2:8085/snap/rtp/" + String(a[r.upperBound...]))
             }
         }
         return nil
@@ -36,17 +37,20 @@ struct ReplayItem: Identifiable, Hashable {
     let title: String
     let url: URL
     // 标题形如 "12-13 08:00-09:30 节目名" 或 "08:00-09:30 节目名"
-    var start: Date? { Self.parse(title).0 }
-    var end: Date? { Self.parse(title).1 }
-    var program: String { Self.parse(title).2 }
+    let start: Date?; let end: Date?; let program: String
+    init(channel: String, title: String, url: URL) {
+        self.channel = channel; self.title = title; self.url = url
+        let p = Self.parse(title); start = p.0; end = p.1; program = p.2
+    }
     var isLive: Bool { if let a=start, let b=end { return a<=Date() && Date()<b }; return false }
     var isPast: Bool { if let b=end { return b<=Date() }; return true }
     var displayTime: String {
-        let f = DateFormatter(); f.dateFormat = "MM-dd HH:mm"
-        let g = DateFormatter(); g.dateFormat = "HH:mm"
+        let f = Self.fmt1; let g = Self.fmt2
         if let a = start, let b = end { return "\(f.string(from: a))-\(g.string(from: b))" }
         return ""
     }
+    static let fmt1: DateFormatter = { let f=DateFormatter(); f.dateFormat="MM-dd HH:mm"; return f }()
+    static let fmt2: DateFormatter = { let f=DateFormatter(); f.dateFormat="HH:mm"; return f }()
     static func parse(_ t: String) -> (Date?, Date?, String) {
         let cal = Calendar.current; let now = Date()
         var raw = t
@@ -90,18 +94,27 @@ final class ChannelStore: ObservableObject {
     @Published var error: String?
     @Published var loading = true
 
-    var groups: [(String, [Channel])] {
+    @Published var groups: [(String, [Channel])] = []
+    private var replayIndex: [String: [ReplayItem]] = [:]
+    private var programCache: [String: (cur: ReplayItem?, nxt: ReplayItem?)] = [:]
+    func rebuildIndexes() {
         var order: [String] = []; var map: [String: [Channel]] = [:]
         for c in channels {
             if map[c.group] == nil { order.append(c.group) }
             map[c.group, default: []].append(c)
         }
-        return order.map { ($0, map[$0]!) }
+        groups = order.map { ($0, map[$0]!) }
+        replayIndex = Dictionary(grouping: replay) { Self.normalize($0.channel) }
+            .mapValues { $0.sorted { ($0.start ?? .distantPast) < ($1.start ?? .distantPast) } }
+        // 当前/下一节目只算一次，首页卡片渲染不再逐卡扫描回看表
+        programCache = Dictionary(channels.map { ch in
+            let items = replayIndex[Self.normalize(ch.name)] ?? []
+            return (ch.name, (items.first(where: \.isLive) ?? items.last(where: \.isPast),
+                              items.first { ($0.start ?? .distantPast) > Date() }))
+        }, uniquingKeysWith: { a, _ in a })
     }
-
     func replay(for channel: Channel) -> [ReplayItem] {
-        let key = Self.normalize(channel.name)
-        return replay.filter { Self.normalize($0.channel) == key }
+        replayIndex[Self.normalize(channel.name)] ?? []
     }
     static func normalize(_ s: String) -> String {
         s.replacingOccurrences(of: "-HD", with: "")
@@ -110,16 +123,9 @@ final class ChannelStore: ObservableObject {
          .replacingOccurrences(of: " ", with: "")
          .uppercased()
     }
-    func sortedReplay(for channel: Channel) -> [ReplayItem] {
-        replay(for: channel).sorted { ($0.start ?? .distantPast) < ($1.start ?? .distantPast) }
-    }
-    func currentProgram(for channel: Channel) -> ReplayItem? {
-        sortedReplay(for: channel).first(where: \.isLive)
-            ?? sortedReplay(for: channel).last(where: \.isPast)
-    }
-    func nextProgram(for channel: Channel) -> ReplayItem? {
-        sortedReplay(for: channel).first { ($0.start ?? .distantPast) > Date() }
-    }
+    func sortedReplay(for channel: Channel) -> [ReplayItem] { replay(for: channel) }
+    func currentProgram(for channel: Channel) -> ReplayItem? { programCache[channel.name]?.cur }
+    func nextProgram(for channel: Channel) -> ReplayItem? { programCache[channel.name]?.nxt }
 
     func load() async {
         // 冷开机/唤醒后网络可能晚就绪：频道为空时自动重试（最多约 30 秒）
@@ -137,9 +143,9 @@ final class ChannelStore: ObservableObject {
         let (a, m, t) = await (aptv, multi, tvod)
         var chans = Self.parseChannels(a ?? "")
         // 多源：iptv.m3u 同名频道 HD/SD/4K 变体并入
-        let variants = Self.parseChannels(m ?? "")
+        let variants = Dictionary(grouping: Self.parseChannels(m ?? ""), by: \.name)
         for i in chans.indices {
-            for v in variants where v.name == chans[i].name {
+            for v in variants[chans[i].name] ?? [] {
                 for s in v.sources where !chans[i].sources.contains(where: { $0.url == s.url }) {
                     chans[i].sources.append(Source(label: v.group.isEmpty ? "备源" : v.group, url: s.url))
                 }
@@ -156,6 +162,7 @@ final class ChannelStore: ObservableObject {
         }
         channels = chans
         replay = Self.parseReplay(t ?? "")
+        rebuildIndexes()
         loading = false
         if channels.isEmpty { error = "订阅加载失败，检查 PVE 8080 是否在线" }
     }

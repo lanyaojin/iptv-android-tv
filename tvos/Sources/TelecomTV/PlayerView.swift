@@ -15,6 +15,15 @@ enum TVTheme {
     static let live = Color.red
 }
 
+final class PreloadDelegate: NSObject, URLSessionDataDelegate {
+    static let shared = PreloadDelegate()
+    func urlSession(_ s: URLSession, dataTask: URLSessionDataTask,
+                    didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        completionHandler(.cancel)  // 已触发服务端缓存，立即断开不收流
+    }
+}
+
 final class VLCView: UIView {
     // 双播放器：旧台不停播，新台首帧就绪再切（对标安卓电信TV）
     private var players: [VLCMediaPlayer] = []
@@ -29,8 +38,8 @@ final class VLCView: UIView {
     var onFirstFrame: ((URL) -> Void)?
     var onStalled: ((URL) -> Void)?
     // 画质/帧率增强开关（对标 APTV，默认开）
-    var enhanceQuality = true
-    var enhanceFrame = true
+    var enhanceQuality = false
+    var enhanceFrame = false
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .black
@@ -50,7 +59,7 @@ final class VLCView: UIView {
         var opts: [String: Any] = ["network-caching": 1000, "live-caching": 1000, "file-caching": 1000,
                       "avcodec-hw": "videotoolbox", "skip-frames": 1,
                       "clock-jitter": 0, "clock-synchro": 0,
-                      "deinterlace": 1,
+                      "deinterlace": enhanceFrame ? 1 : 0,
                       // 帧率增强：yadif2x 倍帧去隔行（1080i50 -> 50p 插帧感）；关则普通 yadif
                       "deinterlace-mode": "yadif"] // v10: yadif2x倍帧+锐化长时间播放内存/CPU爆涨闪退，改普通yadif
         if enhanceQuality {
@@ -121,12 +130,20 @@ final class VLCView: UIView {
             }
         }
     }
-    // 相邻台预热：拉一小段触发 8084 GOP 缓存，换台直接命中
+    // 相邻台预热：只触发 GOP 缓存，收到响应头即取消，绝不下载直播流本体。
+    // 旧版 dataTask 不 cancel 且服务器忽略 Range，无限缓冲进内存 = 十几分钟闪退主因；
+    // 每台新建 URLSession 不 invalidate 同样泄漏，改单例无缓存 session + delegate 丢弃数据。
+    private static let preloadSession: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 2; cfg.timeoutIntervalForResource = 2
+        cfg.urlCache = nil; cfg.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        return URLSession(configuration: cfg, delegate: PreloadDelegate.shared, delegateQueue: nil)
+    }()
     func preload(_ urls: [URL]) {
         for u in urls {
-            var req = URLRequest(url: u); req.timeoutInterval = 3
-            req.setValue("bytes=0-262143", forHTTPHeaderField: "Range")
-            URLSession.shared.dataTask(with: req) { _, _, _ in }.resume()
+            let task = Self.preloadSession.dataTask(with: u)
+            task.resume()
+            DispatchQueue.global().asyncAfter(deadline: .now() + 0.8) { task.cancel() }
         }
     }
     func forceReplay(_ url: URL) {
@@ -172,8 +189,8 @@ struct PlayerView: View {
     @State var connecting = true
     @State var stallCount = 0
     @StateObject var vlcHolder = VLCHolder()
-    @AppStorage("enhanceQuality") var enhanceQuality = true
-    @AppStorage("enhanceFrame") var enhanceFrame = true
+    @AppStorage("enhanceQualityV11") var enhanceQuality = false
+    @AppStorage("enhanceFrameV11") var enhanceFrame = false
     @FocusState var focus: String?
     @Environment(\.scenePhase) var scenePhase
 
@@ -287,8 +304,8 @@ struct PlayerView: View {
         }
         .task {
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 1_000_000_000)
-                updateStats()
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                if panel == .none && showOSD || panel == .info { updateStats() }
             }
         }
         .onAppear {
@@ -359,7 +376,8 @@ struct PlayerView: View {
         case .stopped: state = "已停止"
         default: state = "加载中"
         }
-        stats = state + (size.width > 0 ? " · \(Int(size.width))×\(Int(size.height))" : "")
+        let newStats = state + (size.width > 0 ? " · \(Int(size.width))×\(Int(size.height))" : "")
+        if stats != newStats { stats = newStats }
     }
     func playLive(_ ch: Channel) {
         channel = ch; sourceIndex = 0; replayItem = nil; paused = false
@@ -449,7 +467,7 @@ struct PlayerView: View {
             VStack(alignment: .leading, spacing: 10) {
                 Text(g).font(.title2.bold()).foregroundStyle(TVTheme.secondary).padding(.leading, 8)
                 ScrollView {
-                    VStack(spacing: 8) {
+                    LazyVStack(spacing: 8) {
                         ForEach(chans) { ch in
                             Button { playLive(ch) } label: {
                                 HStack(spacing: 14) {
@@ -487,8 +505,8 @@ struct PlayerView: View {
                     Spacer()
                 } else {
                     ScrollView {
-                        VStack(spacing: 8) {
-                            ForEach(items.reversed()) { item in
+                        LazyVStack(spacing: 8) {
+                            ForEach(Array(items.reversed().prefix(80))) { item in
                                 Button {
                                     if item.isLive { playLive(guideCh) }
                                     else if item.isPast {
@@ -554,8 +572,8 @@ struct PlayerView: View {
                 Text("默认=GOP快切8086(AAC增益) · 转码AAC=8081 · 直连原始=4022")
                     .font(.callout.weight(.medium)).foregroundStyle(TVTheme.tertiary)
                 Divider().padding(.vertical, 8)
-                enhanceToggle("画质增强", "锐化 · 对比 · 饱和", $enhanceQuality)
-                enhanceToggle("帧率增强", "倍帧去隔行 50p", $enhanceFrame)
+                enhanceToggle("画质增强", "对比 · 饱和（默认关）", $enhanceQuality)
+                enhanceToggle("帧率增强", "去隔行（默认关）", $enhanceFrame)
             }
         }
     }
@@ -592,8 +610,8 @@ struct PlayerView: View {
                 infoRow("源地址", currentURL.absoluteString)
                 infoRow("可用源", channel.sources.map(\.label).joined(separator: " / "))
                 infoRow("回看", "\(store.replay(for: channel).count) 条")
-                infoRow("画质增强", enhanceQuality ? "开（锐化/对比/饱和）" : "关")
-                infoRow("帧率增强", enhanceFrame ? "开（倍帧去隔行50p）" : "关")
+                infoRow("画质增强", enhanceQuality ? "开（对比/饱和）" : "关")
+                infoRow("帧率增强", enhanceFrame ? "开（去隔行）" : "关")
             }
         }
     }
