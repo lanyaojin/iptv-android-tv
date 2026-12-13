@@ -8,12 +8,14 @@ final class ContentProvider: TVTopShelfContentProvider {
         if channels.count < 6 { for f in Self.fallback where seen.insert(f.name).inserted { channels.append(f) } }
         // CCTV1 当前节目截图作首项预览
         if let i = channels.firstIndex(where: { $0.name.hasPrefix("CCTV1") && !$0.name.contains("4K") }) { channels.insert(channels.remove(at: i), at: 0) }
-        let items: [TVTopShelfSectionedItem] = channels.map { ch in
-            let bucket = Int(Date().timeIntervalSince1970 / 60)
-            // v19 identifier 带分钟桶：恒定 identifier 会被系统缓存去重，预览消失后永不刷新
-            let item = TVTopShelfSectionedItem(identifier: "\(ch.name)-\(bucket)")
+        let items: [TVTopShelfSectionedItem] = channels.prefix(8).map { ch in
+            // v20 深查：v19 的 60 秒 expirationDate 过短，系统过期即撤下预览且
+            // 重拉节流，表现为预览消失；分钟桶 identifier 每分钟换新又迫使图片
+            // 全量重下（8085 抓帧慢）。改稳定 identifier + 30 分钟过期，
+            // 图片 URL 仍带 30 秒桶，系统重拉时拿最新帧，过期前预览常驻。
+            let item = TVTopShelfSectionedItem(identifier: ch.name)
             item.title = ch.name
-            item.expirationDate = Date().addingTimeInterval(60)
+            item.expirationDate = Date().addingTimeInterval(1800)
             item.imageShape = .hdtv
             if let snap = ch.snapshot { item.setImageURL(snap, for: .screenScale1x); item.setImageURL(snap, for: .screenScale2x) }
             item.displayAction = TVTopShelfAction(url: URL(string: "telecomtv://channel/\(ch.name.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? ch.name)")!)
@@ -22,7 +24,7 @@ final class ContentProvider: TVTopShelfContentProvider {
         }
         let section = TVTopShelfItemCollection(items: items)
         section.title = "电信TV · 正在直播"
-        // 动态预览：item 60秒过期，系统重新拉取最新频道截图（TopShelf不支持视频，用实时抓帧近似）
+        // 动态预览：30分钟过期后系统重拉最新截图（TopShelf不支持视频，用实时抓帧近似）
         return TVTopShelfSectionedContent(sections: [section])
     }
 
@@ -42,7 +44,7 @@ final class ContentProvider: TVTopShelfContentProvider {
                     snap = URL(string: "http://192.168.6.2:8085/snap/rtp/" + String(line[r.upperBound...]) + "?t=\(Int(Date().timeIntervalSince1970 / 30))")
                 }
                 result.append(Ch(name: name, snapshot: snap)); name = ""
-                if result.count >= 12 { break }
+                if result.count >= 8 { break }
             }
         }
         return result.isEmpty ? fallback : result

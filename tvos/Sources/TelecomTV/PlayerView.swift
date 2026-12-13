@@ -46,7 +46,7 @@ final class VLCView: UIView {
     override func layoutSubviews() { super.layoutSubviews(); videoView.frame = bounds }
     private func media(_ url: URL) -> VLCMedia? {
         guard let m = VLCMedia(url: url) else { return nil }
-        var opts: [String: Any] = ["network-caching": 400, "live-caching": 400, "file-caching": 400,
+        var opts: [String: Any] = ["network-caching": 250, "live-caching": 250, "file-caching": 250,
                       "avcodec-hw": "videotoolbox", "skip-frames": 1,
                       "clock-jitter": 0, "clock-synchro": 0,
                       "deinterlace": enhanceFrame ? 1 : 0,
@@ -68,20 +68,20 @@ final class VLCView: UIView {
         let gen = playGeneration
         stallNotified = false
         isPausedByUser = false
-        // 快速连续切台只执行最后一次，避免对同一播放器高频 stop/media/play。
+        // 快速连续切台只执行最后一次（v20 防抖 0.25→0.08 秒，缩短切台黑屏）。
         pendingWork?.cancel()
         switchTimer?.invalidate(); switchTimer = nil
         watchdogTimer?.invalidate(); watchdogTimer = nil
         let work = DispatchWorkItem { [weak self] in
             guard let self, self.playGeneration == gen, self.targetURL == url else { return }
             self.pendingWork = nil
-            self.singlePlayer.stop()
+            // v20 不先 stop：直接换 media，旧帧保留到新流接管，缩短黑屏
             self.singlePlayer.media = self.media(url)
             self.singlePlayer.play()
             self.startSwitchTimer(url, gen: gen)
         }
         pendingWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08, execute: work)
     }
     private func startSwitchTimer(_ url: URL, gen: Int) {
         var waited = 0.0
@@ -210,7 +210,7 @@ struct PlayerView: View {
             if connecting, let frame = lastFrameURL ?? channel.snapshotURL(bucket: Int(Date().timeIntervalSince1970 / 60)) {
                 AsyncImage(url: frame) { phase in
                     if let img = phase.image { img.resizable().scaledToFill() } else { Color.black }
-                }.ignoresSafeArea().overlay(Color.black.opacity(0.25).ignoresSafeArea())
+                }.ignoresSafeArea().overlay(Color.black.opacity(0.12).ignoresSafeArea())
             }
             // 首帧未到：连接提示而非纯黑屏
             if connecting && panel == .none {
@@ -225,8 +225,8 @@ struct PlayerView: View {
                     }
                 }
                 .padding(40)
-                .background(.ultraThinMaterial.opacity(0.55))
-                .background(.black.opacity(0.35))
+                .background(.thinMaterial.opacity(0.92))
+                .background(.black.opacity(0.62))
                 .clipShape(RoundedRectangle(cornerRadius: 24))
                 .overlay(RoundedRectangle(cornerRadius: 24).strokeBorder(.white.opacity(0.22), lineWidth: 1))
             }
@@ -238,8 +238,8 @@ struct PlayerView: View {
             if !seekHint.isEmpty && panel == .none {
                 Text(seekHint).font(.largeTitle.bold()).foregroundStyle(TVTheme.primary)
                     .padding(.horizontal, 36).padding(.vertical, 18)
-                    .background(.ultraThinMaterial.opacity(0.55))
-                    .background(.black.opacity(0.35))
+                    .background(.thinMaterial.opacity(0.92))
+                    .background(.black.opacity(0.62))
                     .clipShape(RoundedRectangle(cornerRadius: 20))
             }
             switch panel {
@@ -430,8 +430,8 @@ struct PlayerView: View {
                 Text(Date.now, format: .dateTime.hour().minute())
                     .font(.title3.weight(.semibold).monospacedDigit())
                     .foregroundStyle(TVTheme.primary).padding(14)
-                    .background(.ultraThinMaterial.opacity(0.55))
-                    .background(.black.opacity(0.35))
+                    .background(.thinMaterial.opacity(0.92))
+                    .background(.black.opacity(0.62))
                     .clipShape(RoundedRectangle(cornerRadius: 12))
             }
             Spacer()
@@ -468,8 +468,8 @@ struct PlayerView: View {
                 Button("播放信息") { panel = .info }.buttonStyle(.card).opacity(0.9)
             }
             .padding(22)
-            .background(.ultraThinMaterial.opacity(0.55))
-            .background(.black.opacity(0.35))
+            .background(.thinMaterial.opacity(0.92))
+            .background(.black.opacity(0.62))
             .clipShape(RoundedRectangle(cornerRadius: 20))
             .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(.white.opacity(0.22), lineWidth: 1))
         }.padding(36)
@@ -574,7 +574,7 @@ struct PlayerView: View {
                 }
             }.padding(24).frame(maxWidth: .infinity)
         }
-        .background(.ultraThinMaterial.opacity(0.10)).background(.black.opacity(0.10)).ignoresSafeArea()
+        .background(.thinMaterial.opacity(0.88)).background(.black.opacity(0.58)).ignoresSafeArea()
     }
 
     func panelShell<Content: View>(title: String, @ViewBuilder content: () -> Content) -> some View {
@@ -586,7 +586,7 @@ struct PlayerView: View {
                 Text("Menu 关闭").font(.callout.weight(.medium)).foregroundStyle(TVTheme.tertiary).padding(.leading, 8)
             }
             .padding(32).frame(width: 620).frame(maxHeight: .infinity)
-            .background(.ultraThinMaterial.opacity(0.10)).background(.black.opacity(0.10))
+            .background(.thinMaterial.opacity(0.88)).background(.black.opacity(0.58))
             Spacer()
         }.ignoresSafeArea()
     }
