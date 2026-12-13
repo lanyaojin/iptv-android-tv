@@ -218,6 +218,7 @@ struct ContentView: View {
     @State var playing: Channel?
     @State var selectedGroup: String?
     @AppStorage("lastChannel") var lastChannel = ""
+    @State var pendingChannel = ""
 
     var body: some View {
         ZStack {
@@ -316,10 +317,20 @@ struct ContentView: View {
                 }
             }
         }
-        .task { await store.load() }
+        .task { await store.load(); openPending() }
+        .onOpenURL { url in
+            // Top Shelf 点击频道直达直播
+            pendingChannel = url.lastPathComponent.removingPercentEncoding ?? url.lastPathComponent
+            openPending()
+        }
         .fullScreenCover(item: $playing) { ch in
             PlayerView(store: store, channel: ch) { playing = nil }
         }
+    }
+    func openPending() {
+        guard !pendingChannel.isEmpty,
+              let ch = store.channels.first(where: { $0.name == pendingChannel }) else { return }
+        playing = ch; lastChannel = ch.name; pendingChannel = ""
     }
     var currentChannels: [Channel] {
         let g = selectedGroup ?? store.groups.first?.0
