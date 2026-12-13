@@ -2,14 +2,32 @@ import SwiftUI
 import UIKit
 import VLCKitSPM
 
+// MARK: - 主题（tvOS HIG + Liquid Glass）
+// tvOS 默认字号 29pt、最小 23pt；SF Pro 系统字体，字重只用 medium/semibold/bold。
+// 字色：primary 纯白 / secondary 白 0.82 / tertiary 白 0.72（深色材质上保证对比度），
+// 墨绿为唯一强调色，红色只表“直播中”。材质统一 ultraThinMaterial + 黑色压暗层
+// （clear 玻璃压亮画面时 HIG 建议约 35% 压暗；节目单按用户要求保持 90% 透明）。
+enum TVTheme {
+    static let accent = Color(red: 0.08, green: 0.34, blue: 0.26)
+    static let primary = Color.white
+    static let secondary = Color.white.opacity(0.82)
+    static let tertiary = Color.white.opacity(0.72)
+    static let live = Color.red
+}
+
 final class VLCView: UIView {
     // 双播放器：旧台不停播，新台首帧就绪再切（对标安卓电信TV）
     private var players: [VLCMediaPlayer] = []
     private var views: [UIView] = []
     private var active = 0
-    private var pendingURL: URL?
+    private(set) var targetURL: URL?      // 当前正在播/正在等的目标（幂等判据）
     private var timer: Timer?
+    private var stallNotified = false
     var player: VLCMediaPlayer { players[active] }
+    var hasFirstFrame: Bool { player.isPlaying && player.videoSize.width > 0 }
+    // 回调：首帧到达 / 长时间无首帧或播放错误（上层切备源或重试）
+    var onFirstFrame: ((URL) -> Void)?
+    var onStalled: ((URL) -> Void)?
     // 画质/帧率增强开关（对标 APTV，默认开）
     var enhanceQuality = true
     var enhanceFrame = true
@@ -47,29 +65,59 @@ final class VLCView: UIView {
         return m
     }
     func play(_ url: URL) {
-        if player.media?.url == url && player.isPlaying { return }
+        // 幂等：同一目标已在播或正在等首帧时绝不重启缓冲。
+        // v7 以 active 播放器判 URL，首帧前 SwiftUI 每次重绘（stats 每秒刷新）
+        // 都会 stop+重播 standby，冷进台永远等不到首帧 = 一直黑屏（v8 根因修复）。
+        if targetURL == url { return }
+        targetURL = url
+        stallNotified = false
         let standby = 1 - active
-        pendingURL = url
         players[standby].stop()
         players[standby].media = media(url)
         players[standby].audio?.volume = 100
         players[standby].play()
         players[standby].audio?.volume = 100
         timer?.invalidate()
-        // 新台出首帧（playing 且有画面尺寸）才切，旧台继续播；2.5秒兜底强切
+        // 新台出首帧才切，旧台继续播；无首帧不强切黑，超时上报上层切备源/重试。
         var waited = 0.0
+        var errorWaited = 0.0
         timer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] t in
-            guard let self, self.pendingURL == url else { t.invalidate(); return }
+            guard let self, self.targetURL == url else { t.invalidate(); return }
             waited += 0.05
             let pl = self.players[standby]
-            if (pl.isPlaying && pl.videoSize.width > 0) || waited > 2.5 {
+            if pl.isPlaying && pl.videoSize.width > 0 {
                 t.invalidate()
                 self.views[standby].isHidden = false
                 self.bringSubviewToFront(self.views[standby])
                 self.views[self.active].isHidden = true
                 self.players[self.active].stop()
                 self.active = standby
-                self.pendingURL = nil
+                self.onFirstFrame?(url)
+                self.startWatchdog(url)
+                return
+            }
+            if pl.state == .error || pl.state == .stopped { errorWaited += 0.05 } else { errorWaited = 0 }
+            if (waited > 6.0 || errorWaited > 1.5) && !self.stallNotified {
+                self.stallNotified = true
+                t.invalidate()
+                self.onStalled?(url)
+            }
+        }
+    }
+    // 切台后看门狗：已出画后流断/报错/长时间无画面，同样上报切备源
+    private func startWatchdog(_ url: URL) {
+        timer?.invalidate()
+        var badWaited = 0.0
+        timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] t in
+            guard let self, self.targetURL == url else { t.invalidate(); return }
+            let pl = self.player
+            if pl.state == .paused { badWaited = 0; return }
+            if pl.isPlaying && pl.videoSize.width > 0 { badWaited = 0; return }
+            badWaited += 0.5
+            if badWaited > 6.0 && !self.stallNotified {
+                self.stallNotified = true
+                t.invalidate()
+                self.onStalled?(url)
             }
         }
     }
@@ -82,11 +130,12 @@ final class VLCView: UIView {
         }
     }
     func forceReplay(_ url: URL) {
-        timer?.invalidate(); players.forEach { $0.stop() }; pendingURL = nil
-        views[1].isHidden = true; views[0].isHidden = false; active = 0
+        // 强制重载同一 URL（唤醒恢复/增强开关/备源兜底）：清目标后走 standby 快切，
+        // 旧画面保留到新首帧，不先切黑。
+        targetURL = nil
         play(url)
     }
-    func stop() { timer?.invalidate(); players.forEach { $0.stop() } }
+    func stop() { timer?.invalidate(); targetURL = nil; players.forEach { $0.stop() } }
     func togglePause() { player.isPlaying ? player.pause() : player.play() }
     func seek(_ seconds: Double) {
         if seconds >= 0 { player.jumpForward(seconds) } else { player.jumpBackward(-seconds) }
@@ -98,7 +147,7 @@ struct VLCPlayerView: UIViewRepresentable {
     let viewRef: VLCView
     func makeUIView(context: Context) -> VLCView { viewRef.play(url); return viewRef }
     func updateUIView(_ v: VLCView, context: Context) {
-        if v.player.media?.url != url { v.play(url) }
+        if v.targetURL != url { v.play(url) }
     }
     static func dismantleUIView(_ v: VLCView, coordinator: ()) { v.stop() }
 }
@@ -109,6 +158,7 @@ struct PlayerView: View {
     @ObservedObject var store: ChannelStore
     @State var channel: Channel
     let onExit: () -> Void
+    var onChannelChange: (Channel) -> Void = { _ in }
     @State var sourceIndex = 0
     @State var panel: Panel = .none
     @State var showOSD = true
@@ -119,10 +169,13 @@ struct PlayerView: View {
     @State var seekHint = ""
     @State var guideGroup: String?
     @State var guideChannel: Channel?
+    @State var connecting = true
+    @State var stallCount = 0
     @StateObject var vlcHolder = VLCHolder()
     @AppStorage("enhanceQuality") var enhanceQuality = true
     @AppStorage("enhanceFrame") var enhanceFrame = true
     @FocusState var focus: String?
+    @Environment(\.scenePhase) var scenePhase
 
     final class VLCHolder: ObservableObject { let view = VLCView() }
 
@@ -137,15 +190,35 @@ struct PlayerView: View {
             Color.black.ignoresSafeArea()
             VLCPlayerView(url: currentURL, viewRef: vlcHolder.view).ignoresSafeArea()
 
-            if showOSD && panel == .none { osd }
+            // 首帧未到：连接提示而非纯黑屏
+            if connecting && panel == .none {
+                VStack(spacing: 24) {
+                    LogoView(logo: channel.logo, name: channel.name, w: 168, h: 96)
+                    ProgressView().scaleEffect(1.4).tint(.white)
+                    Text("正在连接 \(channel.name) · \(sourceLabel)")
+                        .font(.title3.weight(.semibold)).foregroundStyle(TVTheme.primary)
+                    if stallCount > 0 {
+                        Text("线路无响应，正在自动切换备源…")
+                            .font(.callout.weight(.medium)).foregroundStyle(TVTheme.secondary)
+                    }
+                }
+                .padding(40)
+                .background(.ultraThinMaterial.opacity(0.55))
+                .background(.black.opacity(0.35))
+                .clipShape(RoundedRectangle(cornerRadius: 24))
+                .overlay(RoundedRectangle(cornerRadius: 24).strokeBorder(.white.opacity(0.22), lineWidth: 1))
+            }
+            if showOSD && panel == .none && !connecting { osd }
             if paused {
                 Image(systemName: "pause.circle.fill").font(.system(size: 120))
                     .foregroundStyle(.white.opacity(0.85))
             }
             if !seekHint.isEmpty && panel == .none {
-                Text(seekHint).font(.largeTitle.bold())
+                Text(seekHint).font(.largeTitle.bold()).foregroundStyle(TVTheme.primary)
                     .padding(.horizontal, 36).padding(.vertical, 18)
-                    .background(.ultraThinMaterial).clipShape(RoundedRectangle(cornerRadius: 20))
+                    .background(.ultraThinMaterial.opacity(0.55))
+                    .background(.black.opacity(0.35))
+                    .clipShape(RoundedRectangle(cornerRadius: 20))
             }
             switch panel {
             case .guide: guidePanel
@@ -221,11 +294,47 @@ struct PlayerView: View {
         .onAppear {
             vlcHolder.view.enhanceQuality = enhanceQuality
             vlcHolder.view.enhanceFrame = enhanceFrame
+            vlcHolder.view.onFirstFrame = { _ in
+                DispatchQueue.main.async { connecting = false; stallCount = 0 }
+            }
+            vlcHolder.view.onStalled = { _ in
+                DispatchQueue.main.async { handleStall() }
+            }
+            if vlcHolder.view.hasFirstFrame { connecting = false }
             focus = "player"; preloadNeighbors()
         }
-        .onChange(of: channel.id) { _, _ in preloadNeighbors() }
+        .onChange(of: channel.id) { _, _ in preloadNeighbors(); onChannelChange(channel) }
+        .onChange(of: scenePhase) { _, phase in
+            // Apple TV 睡眠唤醒/回前台：直播流已过期、播放器多已被系统停掉，
+            // 强制重载当前频道直播（回看则重载回看），不再停在黑屏。
+            if phase == .active {
+                paused = false
+                connecting = true
+                vlcHolder.view.forceReplay(currentURL)
+            }
+        }
     }
 
+    // 无首帧/断流兜底：直播依次切下一备源（GOP8086→转码8081→…→直连4022），
+    // 全部试完后回 GOP 延迟重试；回看直接重载。
+    func handleStall() {
+        stallCount += 1
+        connecting = true
+        if replayItem != nil {
+            vlcHolder.view.forceReplay(currentURL)
+            return
+        }
+        if sourceIndex + 1 < channel.sources.count {
+            sourceIndex += 1   // currentURL 变化触发 updateUIView 播备源
+        } else {
+            sourceIndex = 0
+            let url = currentURL
+            Task {
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                if currentURL == url { vlcHolder.view.forceReplay(url) }
+            }
+        }
+    }
     func seek(_ s: Double) {
         vlcHolder.view.seek(s)
         seekHint = s > 0 ? "快进 30 秒" : "快退 30 秒"
@@ -263,8 +372,11 @@ struct PlayerView: View {
             HStack {
                 Spacer()
                 Text(Date.now, format: .dateTime.hour().minute())
-                    .font(.title3.bold()).padding(14)
-                    .background(.ultraThinMaterial).clipShape(RoundedRectangle(cornerRadius: 12))
+                    .font(.title3.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(TVTheme.primary).padding(14)
+                    .background(.ultraThinMaterial.opacity(0.55))
+                    .background(.black.opacity(0.35))
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
             }
             Spacer()
             HStack(spacing: 18) {
@@ -272,40 +384,44 @@ struct PlayerView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 16) {
                         Text(replayItem.map { "\($0.program)" } ?? channel.name)
-                            .font(.title.bold()).foregroundStyle(.white).lineLimit(1)
-                        Text(sourceLabel).font(.callout.bold())
+                            .font(.title.bold()).foregroundStyle(TVTheme.primary).lineLimit(1)
+                        Text(sourceLabel).font(.callout.bold()).foregroundStyle(TVTheme.primary)
                             .padding(.horizontal, 12).padding(.vertical, 4)
-                            .background(Color.red).clipShape(Capsule())
-                        Text(stats).font(.title3).foregroundStyle(.white.opacity(0.8))
+                            .background(TVTheme.live).clipShape(Capsule())
+                        Text(stats).font(.title3.weight(.medium)).foregroundStyle(TVTheme.secondary)
                     }
                     if replayItem == nil {
                         if let cur = store.currentProgram(for: channel) {
-                            Text("正在播放  \(cur.program)").font(.body).foregroundStyle(.white).lineLimit(1)
+                            Text("正在播放  \(cur.program)")
+                                .font(.body.weight(.semibold)).foregroundStyle(TVTheme.primary).lineLimit(1)
                         }
                         if let nxt = store.nextProgram(for: channel) {
-                            Text("即将播放  \(nxt.program)").font(.callout)
-                                .foregroundStyle(.white.opacity(0.65)).lineLimit(1)
+                            Text("即将播放  \(nxt.program)")
+                                .font(.callout.weight(.medium)).foregroundStyle(TVTheme.secondary).lineLimit(1)
                         }
                     } else {
-                        Text("\(channel.name) · 回看").font(.body).foregroundStyle(.white)
+                        Text("\(channel.name) · 回看")
+                            .font(.body.weight(.semibold)).foregroundStyle(TVTheme.primary)
                     }
                     Text(replayItem != nil
                          ? "左右快退/快进30秒 · 上下换集 · 中间暂停 · Menu回直播"
                          : "上下换台 · 左节目单 · 右换源 · 中间信息 · Menu返回")
-                        .font(.callout).foregroundStyle(.white.opacity(0.55))
+                        .font(.callout.weight(.medium)).foregroundStyle(TVTheme.tertiary)
                 }
                 Spacer()
                 Button("播放信息") { panel = .info }.buttonStyle(.card).opacity(0.9)
             }
             .padding(22)
-            .background(.ultraThinMaterial.opacity(0.85))
-            .background(.black.opacity(0.28))
+            .background(.ultraThinMaterial.opacity(0.55))
+            .background(.black.opacity(0.35))
             .clipShape(RoundedRectangle(cornerRadius: 20))
-            .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(.white.opacity(0.25), lineWidth: 1))
+            .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(.white.opacity(0.22), lineWidth: 1))
         }.padding(36)
     }
 
     // MARK: 节目单三栏（分类 / 频道 / 节目）
+    // 90% 透明保留；按钮内文字用 primary/secondary 语义色，焦点卡片变亮时自动反色可读
+    // （v7 硬编码白色次要字在焦点白卡上会消失）。
     var guidePanel: some View {
         let g = guideGroup ?? channel.group
         let chans = store.groups.first(where: { $0.0 == g })?.1 ?? store.channels
@@ -313,30 +429,34 @@ struct PlayerView: View {
         return HStack(spacing: 0) {
             // 分类
             VStack(alignment: .leading, spacing: 10) {
-                Text("分类").font(.title2.bold()).foregroundStyle(.white.opacity(0.75))
+                Text("分类").font(.title2.bold()).foregroundStyle(TVTheme.secondary)
                 ForEach(store.groups, id: \.0) { name, list in
                     Button { guideGroup = name; guideChannel = list.first } label: {
-                        HStack(spacing: 8) { Text(name).font(.title3.bold()).padding(.leading, 16)
+                        HStack(spacing: 8) {
+                            Text(name).font(.title3.weight(.semibold)).foregroundStyle(.primary).padding(.leading, 16)
                             Spacer(minLength: 4)
-                            Text("\(list.count)").foregroundStyle(.white.opacity(0.75)).padding(.trailing, 18) }
+                            Text("\(list.count)").font(.title3.weight(.medium).monospacedDigit())
+                                .foregroundStyle(.secondary).padding(.trailing, 18)
+                        }
                         .frame(maxWidth: .infinity).padding(.vertical, 6)
                     }.buttonStyle(.card).focused($focus, equals: "grp:\(name)")
                 }
                 Spacer()
-                Text("Menu 关闭").font(.callout).foregroundStyle(.white.opacity(0.75))
+                Text("Menu 关闭").font(.callout.weight(.medium)).foregroundStyle(TVTheme.tertiary)
             }.padding(20).frame(width: 232)
             // 频道
             VStack(alignment: .leading, spacing: 10) {
-                Text(g).font(.title2.bold()).foregroundStyle(.white.opacity(0.75))
+                Text(g).font(.title2.bold()).foregroundStyle(TVTheme.secondary)
                 ScrollView {
                     VStack(spacing: 8) {
                         ForEach(chans) { ch in
                             Button { playLive(ch) } label: {
                                 HStack(spacing: 14) {
                                     LogoView(logo: ch.logo, name: ch.name, w: 72, h: 42)
-                                    Text(ch.name).font(.title3.bold()).lineLimit(1)
+                                    Text(ch.name).font(.title3.weight(.semibold))
+                                        .foregroundStyle(.primary).lineLimit(1)
                                     if ch.name == channel.name && replayItem == nil {
-                                        Image(systemName: "play.fill").foregroundStyle(.red)
+                                        Image(systemName: "play.fill").foregroundStyle(TVTheme.live)
                                     }
                                     Spacer()
                                 }.frame(maxWidth: .infinity).padding(.vertical, 2)
@@ -348,20 +468,21 @@ struct PlayerView: View {
             // 节目
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    Text("\(guideCh.name) 节目单").font(.title2.bold()).foregroundStyle(.white.opacity(0.75))
+                    Text("\(guideCh.name) 节目单").font(.title2.bold()).foregroundStyle(TVTheme.secondary)
                     Spacer()
                     Button("换源") { channel = guideCh; panel = .sources }.buttonStyle(.card)
                 }
                 Button { playLive(guideCh) } label: {
                     HStack {
-                        Image(systemName: "dot.radiowaves.left.and.right").foregroundStyle(.red)
+                        Image(systemName: "dot.radiowaves.left.and.right").foregroundStyle(TVTheme.live)
                         Text("直播中\(store.currentProgram(for: guideCh).map { " · \($0.program)" } ?? "")")
-                            .font(.title3.bold()).lineLimit(1)
+                            .font(.title3.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
                         Spacer()
                     }.frame(maxWidth: .infinity).padding(.vertical, 6)
                 }.buttonStyle(.card)
                 if items.isEmpty {
-                    Text("该频道暂无回看节目").foregroundStyle(.white.opacity(0.75)).padding(.top, 12)
+                    Text("该频道暂无回看节目")
+                        .font(.body.weight(.medium)).foregroundStyle(TVTheme.secondary).padding(.top, 12)
                     Spacer()
                 } else {
                     ScrollView {
@@ -376,15 +497,17 @@ struct PlayerView: View {
                                 } label: {
                                     HStack(spacing: 14) {
                                         Text(item.displayTime)
-                                            .font(.callout.monospacedDigit()).foregroundStyle(.white.opacity(0.75))
-                                        Text(item.program).font(.title3).lineLimit(1)
+                                            .font(.callout.weight(.medium).monospacedDigit())
+                                            .foregroundStyle(.secondary)
+                                        Text(item.program).font(.title3.weight(.medium))
+                                            .foregroundStyle(.primary).lineLimit(1)
                                         Spacer()
                                         if item.isLive {
-                                            Text("直播中").font(.callout.bold()).foregroundStyle(.red)
+                                            Text("直播中").font(.callout.bold()).foregroundStyle(TVTheme.live)
                                         } else if !item.isPast {
-                                            Text("未播").font(.callout).foregroundStyle(.white.opacity(0.75))
+                                            Text("未播").font(.callout.weight(.medium)).foregroundStyle(.secondary)
                                         } else {
-                                            Text("回看").font(.callout).foregroundStyle(.white.opacity(0.75))
+                                            Text("回看").font(.callout.weight(.medium)).foregroundStyle(.secondary)
                                         }
                                     }.frame(maxWidth: .infinity).padding(.vertical, 4)
                                 }.buttonStyle(.card)
@@ -400,10 +523,10 @@ struct PlayerView: View {
     func panelShell<Content: View>(title: String, @ViewBuilder content: () -> Content) -> some View {
         HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 14) {
-                Text(title).font(.largeTitle.bold()).foregroundStyle(.white)
+                Text(title).font(.largeTitle.bold()).foregroundStyle(TVTheme.primary)
                 content()
                 Spacer()
-                Text("Menu 关闭").font(.callout).foregroundStyle(.white.opacity(0.75))
+                Text("Menu 关闭").font(.callout.weight(.medium)).foregroundStyle(TVTheme.tertiary)
             }
             .padding(32).frame(width: 620).frame(maxHeight: .infinity)
             .background(.ultraThinMaterial.opacity(0.10)).background(.black.opacity(0.10))
@@ -419,16 +542,16 @@ struct PlayerView: View {
                         sourceIndex = i; replayItem = nil; panel = .none; focus = "player"
                     } label: {
                         HStack {
-                            Text(s.label).font(.title3.bold())
+                            Text(s.label).font(.title3.weight(.semibold)).foregroundStyle(.primary)
                             if i == sourceIndex && replayItem == nil {
-                                Image(systemName: "checkmark.circle.fill").foregroundStyle(.red)
+                                Image(systemName: "checkmark.circle.fill").foregroundStyle(TVTheme.accent)
                             }
                             Spacer()
                         }.frame(maxWidth: .infinity).padding(.vertical, 8)
                     }.buttonStyle(.card)
                 }
                 Text("默认=GOP快切8086(AAC增益) · 转码AAC=8081 · 直连原始=4022")
-                    .font(.callout).foregroundStyle(.white.opacity(0.75))
+                    .font(.callout.weight(.medium)).foregroundStyle(TVTheme.tertiary)
                 Divider().padding(.vertical, 8)
                 enhanceToggle("画质增强", "锐化 · 对比 · 饱和", $enhanceQuality)
                 enhanceToggle("帧率增强", "倍帧去隔行 50p", $enhanceFrame)
@@ -445,15 +568,14 @@ struct PlayerView: View {
         } label: {
             HStack(spacing: 14) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(title).font(.title3.bold())
-                    Text(desc).font(.callout).foregroundStyle(.white.opacity(0.75))
+                    Text(title).font(.title3.weight(.semibold)).foregroundStyle(.primary)
+                    Text(desc).font(.callout.weight(.medium)).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Text(binding.wrappedValue ? "开" : "关").font(.title3.bold())
+                Text(binding.wrappedValue ? "开" : "关").font(.title3.weight(.semibold))
                     .padding(.horizontal, 18).padding(.vertical, 6)
-                    .background(binding.wrappedValue
-                                ? Color(red: 0.08, green: 0.34, blue: 0.26) : Color.white.opacity(0.25))
-                    .foregroundStyle(.white).clipShape(Capsule())
+                    .background(binding.wrappedValue ? TVTheme.accent : Color.white.opacity(0.25))
+                    .foregroundStyle(TVTheme.primary).clipShape(Capsule())
             }.frame(maxWidth: .infinity).padding(.vertical, 8)
         }.buttonStyle(.card)
     }
@@ -476,8 +598,9 @@ struct PlayerView: View {
     }
     func infoRow(_ k: String, _ v: String) -> some View {
         HStack(alignment: .top, spacing: 18) {
-            Text(k).foregroundStyle(.white.opacity(0.75)).frame(width: 130, alignment: .leading)
-            Text(v).font(.title3).foregroundStyle(.white).lineLimit(3)
+            Text(k).font(.title3.weight(.medium)).foregroundStyle(TVTheme.secondary)
+                .frame(width: 130, alignment: .leading)
+            Text(v).font(.title3.weight(.semibold)).foregroundStyle(TVTheme.primary).lineLimit(3)
             Spacer()
         }
     }

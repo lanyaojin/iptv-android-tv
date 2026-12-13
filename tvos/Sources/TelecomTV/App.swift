@@ -122,6 +122,14 @@ final class ChannelStore: ObservableObject {
     }
 
     func load() async {
+        // 冷开机/唤醒后网络可能晚就绪：频道为空时自动重试（最多约 30 秒）
+        for attempt in 0..<6 {
+            await loadOnce()
+            if !channels.isEmpty { return }
+            if attempt < 5 { try? await Task.sleep(nanoseconds: 5_000_000_000) }
+        }
+    }
+    func loadOnce() async {
         loading = true
         async let aptv = fetch("http://192.168.6.2:8080/aptv.m3u")
         async let multi = fetch("http://192.168.6.2:8080/iptv.m3u")
@@ -218,9 +226,9 @@ struct LogoView: View {
                 .strokeBorder(.white.opacity(0.28), lineWidth: 1.5)
             if let logo, let u = URL(string: logo) {
                 AsyncImage(url: u) { img in img.resizable().scaledToFit().padding(8) }
-                placeholder: { Text(name).font(.caption.bold()).foregroundStyle(.white).lineLimit(1) }
+                placeholder: { Text(name).font(.system(size: 25, weight: .semibold)).foregroundStyle(.white).lineLimit(1) }
             } else {
-                Text(name).font(.caption.bold()).foregroundStyle(.white).lineLimit(1).padding(4)
+                Text(name).font(.system(size: 25, weight: .semibold)).foregroundStyle(.white).lineLimit(1).padding(4)
             }
         }.frame(width: w, height: h)
     }
@@ -232,6 +240,7 @@ struct ContentView: View {
     @State var selectedGroup: String?
     @AppStorage("lastChannel") var lastChannel = ""
     @State var pendingChannel = ""
+    @State var didAutoOpen = false
 
     var body: some View {
         ZStack {
@@ -241,7 +250,7 @@ struct ContentView: View {
                 VStack(spacing: 30) {
                     Text("电信TV").font(.system(size: 90, weight: .black)).foregroundStyle(.black)
                     ProgressView().scaleEffect(1.6)
-                    Text("加载频道…").foregroundStyle(.secondary)
+                    Text("加载频道…").font(.title3.weight(.medium)).foregroundStyle(.black.opacity(0.62))
                 }
             } else if let e = store.error, store.channels.isEmpty {
                 VStack(spacing: 24) {
@@ -255,17 +264,17 @@ struct ContentView: View {
                         Text("电信TV").font(.system(size: 38, weight: .black)).foregroundStyle(.black)
                         ForEach(store.groups, id: \.0) { g, chans in
                             Button { selectedGroup = g } label: {
-                                Text("\(g) \(chans.count)").font(.title3.bold()).padding(.horizontal, 8)
+                                Text("\(g) \(chans.count)").font(.title3.weight(.semibold)).padding(.horizontal, 8)
                             }
                             .buttonStyle(.plain).padding(.vertical, 12).padding(.horizontal, 22)
                             .background((selectedGroup ?? store.groups.first?.0) == g
-                                        ? Color(red: 0.08, green: 0.34, blue: 0.26) : Color.white.opacity(0.75))
+                                        ? TVTheme.accent : Color.white.opacity(0.75))
                             .foregroundStyle((selectedGroup ?? store.groups.first?.0) == g ? .white : .black)
                             .clipShape(Capsule())
                         }
                         Spacer()
                         Text(Date.now, format: .dateTime.hour().minute().second())
-                            .font(.title2.bold().monospacedDigit()).foregroundStyle(.black)
+                            .font(.title2.weight(.semibold).monospacedDigit()).foregroundStyle(.black)
                             .padding(.vertical, 10).padding(.horizontal, 20)
                             .background(.white.opacity(0.8)).clipShape(RoundedRectangle(cornerRadius: 14))
                     }.padding(.horizontal, 48).padding(.top, 28)
@@ -305,21 +314,21 @@ struct ContentView: View {
                                                 if !store.replay(for: ch).isEmpty {
                                                     Text("可回看").font(.callout.bold())
                                                         .padding(.horizontal, 10).padding(.vertical, 3)
-                                                        .background(Color(red: 0.08, green: 0.34, blue: 0.26)).foregroundStyle(.white)
+                                                        .background(TVTheme.accent).foregroundStyle(.white)
                                                         .clipShape(RoundedRectangle(cornerRadius: 8))
                                                 }
                                             }.padding(12)
                                         }.frame(height: 168)
                                         HStack(alignment: .firstTextBaseline) {
-                                            Text(ch.name).font(.title3.bold()).foregroundStyle(.black)
+                                            Text(ch.name).font(.title3.weight(.semibold)).foregroundStyle(.black)
                                                 .lineLimit(2).minimumScaleFactor(0.7)
                                                 .fixedSize(horizontal: false, vertical: true)
                                             Spacer()
-                                            Text("\(ch.sources.count)源").font(.callout)
-                                                .foregroundStyle(.secondary)
+                                            Text("\(ch.sources.count)源").font(.callout.weight(.medium))
+                                                .foregroundStyle(.black.opacity(0.62))
                                         }
                                         if let prog = store.currentProgram(for: ch) {
-                                            Text(prog.program).font(.callout).foregroundStyle(.secondary)
+                                            Text(prog.program).font(.callout.weight(.medium)).foregroundStyle(.black.opacity(0.62))
                                                 .lineLimit(1)
                                         }
                                     }
@@ -330,15 +339,23 @@ struct ContentView: View {
                 }
             }
         }
-        .task { await store.load(); openPending() }
+        .task { await store.load(); openPending(); openLastChannel() }
         .onOpenURL { url in
             // Top Shelf 点击频道直达直播
             pendingChannel = url.lastPathComponent.removingPercentEncoding ?? url.lastPathComponent
             openPending()
         }
         .fullScreenCover(item: $playing) { ch in
-            PlayerView(store: store, channel: ch) { playing = nil }
+            PlayerView(store: store, channel: ch, onExit: { playing = nil },
+                       onChannelChange: { lastChannel = $0.name })
         }
+    }
+    // 冷启动/被系统回收后重开：自动进上次频道直播（v7 只写 lastChannel 从不读）
+    func openLastChannel() {
+        guard !didAutoOpen, playing == nil, pendingChannel.isEmpty, !lastChannel.isEmpty,
+              let ch = store.channels.first(where: { $0.name == lastChannel }) else { return }
+        didAutoOpen = true
+        playing = ch
     }
     func openPending() {
         guard !pendingChannel.isEmpty,
