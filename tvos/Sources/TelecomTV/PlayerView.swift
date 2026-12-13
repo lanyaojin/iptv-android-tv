@@ -10,6 +10,9 @@ final class VLCView: UIView {
     private var pendingURL: URL?
     private var timer: Timer?
     var player: VLCMediaPlayer { players[active] }
+    // 画质/帧率增强开关（对标 APTV，默认开）
+    var enhanceQuality = true
+    var enhanceFrame = true
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .black
@@ -25,11 +28,22 @@ final class VLCView: UIView {
     override func layoutSubviews() { super.layoutSubviews(); views.forEach { $0.frame = bounds } }
     private func media(_ url: URL) -> VLCMedia? {
         guard let m = VLCMedia(url: url) else { return nil }
-        // 低缓冲：目标换台 1 秒内出画
-        m.addOptions(["network-caching": 300, "live-caching": 300,
+        // 低缓冲：目标换台 1 秒内出画。8086 已是 AAC+音量x3，客户端不再叠增益防削波
+        var opts: [String: Any] = ["network-caching": 300, "live-caching": 300,
                       "clock-jitter": 0, "clock-synchro": 0,
-                      "audio-filter": "gain", "gain-value": "2.5",
-                      "deinterlace": 1, "deinterlace-mode": "yadif"])
+                      "deinterlace": 1,
+                      // 帧率增强：yadif2x 倍帧去隔行（1080i50 -> 50p 插帧感）；关则普通 yadif
+                      "deinterlace-mode": enhanceFrame ? "yadif2x" : "yadif"]
+        if enhanceQuality {
+            // 画质增强：锐化 + 对比/饱和/亮度微调（APTV 同类）
+            opts["video-filter"] = "adjust:sharpen"
+            opts["adjust-contrast"] = "1.08"
+            opts["adjust-brightness"] = "1.02"
+            opts["adjust-saturation"] = "1.10"
+            opts["adjust-gamma"] = "0.95"
+            opts["sharpen-sigma"] = "0.06"
+        }
+        m.addOptions(opts)
         return m
     }
     func play(_ url: URL) {
@@ -38,9 +52,9 @@ final class VLCView: UIView {
         pendingURL = url
         players[standby].stop()
         players[standby].media = media(url)
-        players[standby].audio?.volume = 200
+        players[standby].audio?.volume = 100
         players[standby].play()
-        players[standby].audio?.volume = 200
+        players[standby].audio?.volume = 100
         timer?.invalidate()
         // 新台出首帧（playing 且有画面尺寸）才切，旧台继续播；2.5秒兜底强切
         var waited = 0.0
@@ -66,6 +80,11 @@ final class VLCView: UIView {
             req.setValue("bytes=0-262143", forHTTPHeaderField: "Range")
             URLSession.shared.dataTask(with: req) { _, _, _ in }.resume()
         }
+    }
+    func forceReplay(_ url: URL) {
+        timer?.invalidate(); players.forEach { $0.stop() }; pendingURL = nil
+        views[1].isHidden = true; views[0].isHidden = false; active = 0
+        play(url)
     }
     func stop() { timer?.invalidate(); players.forEach { $0.stop() } }
     func togglePause() { player.isPlaying ? player.pause() : player.play() }
@@ -101,6 +120,8 @@ struct PlayerView: View {
     @State var guideGroup: String?
     @State var guideChannel: Channel?
     @StateObject var vlcHolder = VLCHolder()
+    @AppStorage("enhanceQuality") var enhanceQuality = true
+    @AppStorage("enhanceFrame") var enhanceFrame = true
     @FocusState var focus: String?
 
     final class VLCHolder: ObservableObject { let view = VLCView() }
@@ -197,7 +218,11 @@ struct PlayerView: View {
                 updateStats()
             }
         }
-        .onAppear { focus = "player"; preloadNeighbors() }
+        .onAppear {
+            vlcHolder.view.enhanceQuality = enhanceQuality
+            vlcHolder.view.enhanceFrame = enhanceFrame
+            focus = "player"; preloadNeighbors()
+        }
         .onChange(of: channel.id) { _, _ in preloadNeighbors() }
     }
 
@@ -293,7 +318,7 @@ struct PlayerView: View {
                     Button { guideGroup = name; guideChannel = list.first } label: {
                         HStack(spacing: 8) { Text(name).font(.title3.bold()).padding(.leading, 16)
                             Spacer(minLength: 4)
-                            Text("\(list.count)").foregroundStyle(.white.opacity(0.75)).padding(.trailing, 4) }
+                            Text("\(list.count)").foregroundStyle(.white.opacity(0.75)).padding(.trailing, 18) }
                         .frame(maxWidth: .infinity).padding(.vertical, 6)
                     }.buttonStyle(.card).focused($focus, equals: "grp:\(name)")
                 }
@@ -369,7 +394,7 @@ struct PlayerView: View {
                 }
             }.padding(24).frame(maxWidth: .infinity)
         }
-        .background(.ultraThinMaterial.opacity(0.9)).background(.black.opacity(0.42)).ignoresSafeArea()
+        .background(.ultraThinMaterial.opacity(0.72)).background(.black.opacity(0.34)).ignoresSafeArea()
     }
 
     func panelShell<Content: View>(title: String, @ViewBuilder content: () -> Content) -> some View {
@@ -381,7 +406,7 @@ struct PlayerView: View {
                 Text("Menu 关闭").font(.callout).foregroundStyle(.white.opacity(0.75))
             }
             .padding(32).frame(width: 620).frame(maxHeight: .infinity)
-            .background(.ultraThinMaterial.opacity(0.9)).background(.black.opacity(0.45))
+            .background(.ultraThinMaterial.opacity(0.72)).background(.black.opacity(0.36))
             Spacer()
         }.ignoresSafeArea()
     }
@@ -402,10 +427,35 @@ struct PlayerView: View {
                         }.frame(maxWidth: .infinity).padding(.vertical, 8)
                     }.buttonStyle(.card)
                 }
-                Text("默认=GOP快切(已补增益) · 转码AAC=8081 · 直连原始=4022")
+                Text("默认=GOP快切8086(AAC增益) · 转码AAC=8081 · 直连原始=4022")
                     .font(.callout).foregroundStyle(.white.opacity(0.75))
+                Divider().padding(.vertical, 8)
+                enhanceToggle("画质增强", "锐化 · 对比 · 饱和", $enhanceQuality)
+                enhanceToggle("帧率增强", "倍帧去隔行 50p", $enhanceFrame)
             }
         }
+    }
+
+    func enhanceToggle(_ title: String, _ desc: String, _ binding: Binding<Bool>) -> some View {
+        Button {
+            binding.wrappedValue.toggle()
+            vlcHolder.view.enhanceQuality = enhanceQuality
+            vlcHolder.view.enhanceFrame = enhanceFrame
+            vlcHolder.view.forceReplay(currentURL)
+        } label: {
+            HStack(spacing: 14) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.title3.bold())
+                    Text(desc).font(.callout).foregroundStyle(.white.opacity(0.75))
+                }
+                Spacer()
+                Text(binding.wrappedValue ? "开" : "关").font(.title3.bold())
+                    .padding(.horizontal, 18).padding(.vertical, 6)
+                    .background(binding.wrappedValue
+                                ? Color(red: 0.08, green: 0.34, blue: 0.26) : Color.white.opacity(0.25))
+                    .foregroundStyle(.white).clipShape(Capsule())
+            }.frame(maxWidth: .infinity).padding(.vertical, 8)
+        }.buttonStyle(.card)
     }
 
     var infoPanel: some View {
@@ -419,6 +469,8 @@ struct PlayerView: View {
                 infoRow("源地址", currentURL.absoluteString)
                 infoRow("可用源", channel.sources.map(\.label).joined(separator: " / "))
                 infoRow("回看", "\(store.replay(for: channel).count) 条")
+                infoRow("画质增强", enhanceQuality ? "开（锐化/对比/饱和）" : "关")
+                infoRow("帧率增强", enhanceFrame ? "开（倍帧去隔行50p）" : "关")
             }
         }
     }

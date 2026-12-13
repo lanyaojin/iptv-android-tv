@@ -123,12 +123,12 @@ final class ChannelStore: ObservableObject {
                     chans[i].sources.append(Source(label: v.group.isEmpty ? "备源" : v.group, url: s.url))
                 }
             }
-            // 派生线路：GOP快切8084 / 直连4022（原始流，VLC解MP2）
+            // 派生线路：GOP快切8086（上游8081转码，AAC+音量x3，画质音量与默认HD一致）/ 直连4022
             if let first = chans[i].sources.first,
                first.url.absoluteString.contains(":8081/") {
-                let gop = first.url.absoluteString.replacingOccurrences(of: ":8081/", with: ":8084/")
+                let gop = first.url.absoluteString.replacingOccurrences(of: ":8081/", with: ":8086/")
                 let direct = first.url.absoluteString.replacingOccurrences(of: ":8081/", with: ":4022/")
-                // 默认走 GOP8084 快切（首帧最快），转码8081 作备源
+                // 默认走 GOP8086 快切（首帧最快+AAC增益），转码8081 作备源
                 if let u = URL(string: gop) { chans[i].sources.insert(Source(label: "GOP快切", url: u), at: 0) }
                 if let u = URL(string: direct) { chans[i].sources.append(Source(label: "直连原始", url: u)) }
             }
@@ -225,7 +225,7 @@ struct ContentView: View {
                            startPoint: .top, endPoint: .bottom).ignoresSafeArea()
             if store.loading {
                 VStack(spacing: 30) {
-                    Text("电信TV").font(.system(size: 90, weight: .black)).foregroundStyle(.red)
+                    Text("电信TV").font(.system(size: 90, weight: .black)).foregroundStyle(.black)
                     ProgressView().scaleEffect(1.6)
                     Text("加载频道…").foregroundStyle(.secondary)
                 }
@@ -238,7 +238,7 @@ struct ContentView: View {
                 VStack(spacing: 18) {
                     // 顶栏：分组 chips + 时钟（APTV 式）
                     HStack(spacing: 14) {
-                        Text("电信TV").font(.system(size: 38, weight: .black)).foregroundStyle(.red)
+                        Text("电信TV").font(.system(size: 38, weight: .black)).foregroundStyle(.black)
                         ForEach(store.groups, id: \.0) { g, chans in
                             Button { selectedGroup = g } label: {
                                 Text("\(g) \(chans.count)").font(.title3.bold()).padding(.horizontal, 8)
