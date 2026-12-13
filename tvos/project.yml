@@ -20,6 +20,8 @@ targets:
       path: Sources/TelecomTV/Info.plist
       properties:
         CFBundleDisplayName: 电信TV
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchStoryboardName: ""
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
