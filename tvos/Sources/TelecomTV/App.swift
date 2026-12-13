@@ -1,4 +1,5 @@
 import SwiftUI
+import TVServices
 
 @main
 struct TelecomTVApp: App {
@@ -348,7 +349,7 @@ struct ContentView: View {
                 }
             }
         }
-        .task { await store.load(); openPending(); openLastChannel() }
+        .task { await store.load(); TVTopShelfContentProvider.topShelfContentDidChange(); openPending(); openLastChannel() }
         .task { // 首页截图每分钟更新最新帧，播放中不刷省资源
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 60_000_000_000)

@@ -4,10 +4,14 @@ import Foundation
 final class ContentProvider: TVTopShelfContentProvider {
     override func loadTopShelfContent() async -> (any TVTopShelfContent)? {
         var channels = await Self.fetchChannels()
+        var seen = Set<String>(); channels = channels.filter { $0.snapshot != nil && seen.insert($0.name).inserted }
+        if channels.count < 6 { for f in Self.fallback where seen.insert(f.name).inserted { channels.append(f) } }
         // CCTV1 当前节目截图作首项预览
         if let i = channels.firstIndex(where: { $0.name.hasPrefix("CCTV1") && !$0.name.contains("4K") }) { channels.insert(channels.remove(at: i), at: 0) }
         let items: [TVTopShelfSectionedItem] = channels.map { ch in
-            let item = TVTopShelfSectionedItem(identifier: ch.name)
+            let bucket = Int(Date().timeIntervalSince1970 / 60)
+            // v19 identifier 带分钟桶：恒定 identifier 会被系统缓存去重，预览消失后永不刷新
+            let item = TVTopShelfSectionedItem(identifier: "\(ch.name)-\(bucket)")
             item.title = ch.name
             item.expirationDate = Date().addingTimeInterval(60)
             item.imageShape = .hdtv

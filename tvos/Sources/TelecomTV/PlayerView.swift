@@ -183,6 +183,8 @@ struct PlayerView: View {
     @State var guideChannel: Channel?
     @State var connecting = true
     @State var stallCount = 0
+    @State var lastFrameURL: URL?
+    @State var bufferingStreak = 0
     @State var stallRetryTask: Task<Void, Never>?
     @State var seekHintTask: Task<Void, Never>?
     @StateObject var vlcHolder = VLCHolder()
@@ -204,6 +206,12 @@ struct PlayerView: View {
             Color.black.ignoresSafeArea()
             VLCPlayerView(url: currentURL, viewRef: vlcHolder.view).ignoresSafeArea()
 
+            // v19 最后一帧遮黑：单播放器切台 stop 后黑屏，用上一台/当前台最新截图全屏垫底
+            if connecting, let frame = lastFrameURL ?? channel.snapshotURL(bucket: Int(Date().timeIntervalSince1970 / 60)) {
+                AsyncImage(url: frame) { phase in
+                    if let img = phase.image { img.resizable().scaledToFill() } else { Color.black }
+                }.ignoresSafeArea().overlay(Color.black.opacity(0.25).ignoresSafeArea())
+            }
             // 首帧未到：连接提示而非纯黑屏
             if connecting && panel == .none {
                 VStack(spacing: 24) {
@@ -312,7 +320,7 @@ struct PlayerView: View {
             vlcHolder.view.enhanceQuality = enhanceQuality
             vlcHolder.view.enhanceFrame = enhanceFrame
             vlcHolder.view.onFirstFrame = { url in
-                DispatchQueue.main.async { guard url == currentURL else { return }; connecting = false; stallCount = 0 }
+                DispatchQueue.main.async { guard url == currentURL else { return }; connecting = false; stallCount = 0; bufferingStreak = 0; lastFrameURL = channel.snapshotURL(bucket: Int(Date().timeIntervalSince1970 / 60)) }
             }
             vlcHolder.view.onStalled = { url in
                 DispatchQueue.main.async { guard url == currentURL else { return }; handleStall() }
@@ -395,10 +403,12 @@ struct PlayerView: View {
     func updateStats() {
         let p = vlcHolder.view.player
         let size = p.videoSize
+        // v19 OSD缓冲防抖：瞬时 buffering 不上屏，连续2次采样(约4秒)才显示；已出画默认播放中
+        if p.state == .buffering { bufferingStreak += 1 } else { bufferingStreak = 0 }
         let state: String
         switch p.state {
         case .playing: state = "播放中"
-        case .buffering: state = "缓冲中"
+        case .buffering: state = (bufferingStreak >= 2 && !vlcHolder.view.hasFirstFrame) ? "缓冲中" : "播放中"
         case .paused: state = "已暂停"
         case .error: state = "播放错误"
         case .stopped: state = "已停止"
@@ -409,7 +419,7 @@ struct PlayerView: View {
     }
     func playLive(_ ch: Channel) {
         channel = ch; sourceIndex = 0; replayItem = nil; paused = false
-        panel = .none; focus = "player"; osdGeneration += 1; connecting = !vlcHolder.view.hasFirstFrame
+        panel = .none; focus = "player"; osdGeneration += 1; connecting = true
     }
 
     // MARK: OSD
@@ -663,6 +673,6 @@ struct PlayerView: View {
         let all = store.channels
         guard let i = all.firstIndex(where: { $0.name == channel.name }), !all.isEmpty else { return }
         channel = all[(i + delta + all.count) % all.count]
-        sourceIndex = 0; replayItem = nil; paused = false; osdPinned = false; stallCount = 0; connecting = !vlcHolder.view.hasFirstFrame; osdGeneration += 1
+        sourceIndex = 0; replayItem = nil; paused = false; osdPinned = false; stallCount = 0; connecting = true; bufferingStreak = 0; osdGeneration += 1
     }
 }
