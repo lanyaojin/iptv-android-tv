@@ -375,7 +375,7 @@ struct PlayerView: View {
                                     }
                                 } label: {
                                     HStack(spacing: 14) {
-                                        Text(item.title.split(separator: " ").prefix(2).joined(separator: " "))
+                                        Text(item.displayTime)
                                             .font(.callout.monospacedDigit()).foregroundStyle(.white.opacity(0.75))
                                         Text(item.program).font(.title3).lineLimit(1)
                                         Spacer()
@@ -394,7 +394,7 @@ struct PlayerView: View {
                 }
             }.padding(24).frame(maxWidth: .infinity)
         }
-        .background(.ultraThinMaterial.opacity(0.72)).background(.black.opacity(0.34)).ignoresSafeArea()
+        .background(.ultraThinMaterial.opacity(0.10)).background(.black.opacity(0.10)).ignoresSafeArea()
     }
 
     func panelShell<Content: View>(title: String, @ViewBuilder content: () -> Content) -> some View {
@@ -406,7 +406,7 @@ struct PlayerView: View {
                 Text("Menu 关闭").font(.callout).foregroundStyle(.white.opacity(0.75))
             }
             .padding(32).frame(width: 620).frame(maxHeight: .infinity)
-            .background(.ultraThinMaterial.opacity(0.72)).background(.black.opacity(0.36))
+            .background(.ultraThinMaterial.opacity(0.10)).background(.black.opacity(0.10))
             Spacer()
         }.ignoresSafeArea()
     }

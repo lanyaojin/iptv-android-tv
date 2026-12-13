@@ -41,9 +41,22 @@ struct ReplayItem: Identifiable, Hashable {
     var program: String { Self.parse(title).2 }
     var isLive: Bool { if let a=start, let b=end { return a<=Date() && Date()<b }; return false }
     var isPast: Bool { if let b=end { return b<=Date() }; return true }
+    var displayTime: String {
+        let f = DateFormatter(); f.dateFormat = "MM-dd HH:mm"
+        let g = DateFormatter(); g.dateFormat = "HH:mm"
+        if let a = start, let b = end { return "\(f.string(from: a))-\(g.string(from: b))" }
+        return ""
+    }
     static func parse(_ t: String) -> (Date?, Date?, String) {
         let cal = Calendar.current; let now = Date()
-        let parts = t.split(separator: " ", maxSplits: 2).map(String.init)
+        var raw = t
+        // 去掉标题开头的频道名，如 "CCTV-1HD 12-09 12:35-13:08 今日说法"
+        let toks = raw.split(separator: " ").map(String.init)
+        if toks.count > 3, !toks[0].contains(":"),
+           toks[1].range(of: "^\\d{2}-\\d{2}$", options: .regularExpression) != nil {
+            raw = toks.dropFirst().joined(separator: " ")
+        }
+        let parts = raw.split(separator: " ", maxSplits: 2).map(String.init)
         func hm(_ s: String, day: Date) -> Date? {
             let c = s.split(separator: ":").compactMap { Int($0) }
             guard c.count == 2 else { return nil }
