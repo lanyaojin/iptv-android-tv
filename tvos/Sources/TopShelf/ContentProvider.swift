@@ -2,7 +2,7 @@ import TVServices
 import Foundation
 
 final class ContentProvider: TVTopShelfContentProvider {
-    func loadTopShelfContent() async -> (any TVTopShelfContent)? {
+    override func loadTopShelfContent() async -> (any TVTopShelfContent)? {
         let channels = await Self.fetchChannels()
         let items: [TVTopShelfSectionedItem] = channels.map { ch in
             let item = TVTopShelfSectionedItem(identifier: ch.name)
