@@ -47,19 +47,19 @@ final class VLCView: UIView {
     private func media(_ url: URL) -> VLCMedia? {
         guard let m = VLCMedia(url: url) else { return nil }
         // 低缓冲：目标换台 1 秒内出画。8086 已是 AAC+音量x3，客户端不再叠增益防削波
-        var opts: [String: Any] = ["network-caching": 300, "live-caching": 300,
+        var opts: [String: Any] = ["network-caching": 1000, "live-caching": 1000, "file-caching": 1000,
+                      "avcodec-hw": "videotoolbox", "skip-frames": 1,
                       "clock-jitter": 0, "clock-synchro": 0,
                       "deinterlace": 1,
                       // 帧率增强：yadif2x 倍帧去隔行（1080i50 -> 50p 插帧感）；关则普通 yadif
-                      "deinterlace-mode": enhanceFrame ? "yadif2x" : "yadif"]
+                      "deinterlace-mode": "yadif"] // v10: yadif2x倍帧+锐化长时间播放内存/CPU爆涨闪退，改普通yadif
         if enhanceQuality {
             // 画质增强：锐化 + 对比/饱和/亮度微调（APTV 同类）
-            opts["video-filter"] = "adjust:sharpen"
+            opts["video-filter"] = "adjust" // v10去sharpen降负载
             opts["adjust-contrast"] = "1.08"
             opts["adjust-brightness"] = "1.02"
             opts["adjust-saturation"] = "1.10"
             opts["adjust-gamma"] = "0.95"
-            opts["sharpen-sigma"] = "0.06"
         }
         m.addOptions(opts)
         return m
@@ -90,7 +90,7 @@ final class VLCView: UIView {
                 self.views[standby].isHidden = false
                 self.bringSubviewToFront(self.views[standby])
                 self.views[self.active].isHidden = true
-                self.players[self.active].stop()
+                self.players[self.active].stop(); self.players[self.active].media = nil
                 self.active = standby
                 self.onFirstFrame?(url)
                 self.startWatchdog(url)
