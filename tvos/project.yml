@@ -1,0 +1,34 @@
+name: TelecomTV
+options:
+  bundleIdPrefix: com.ying
+  deploymentTarget:
+    tvOS: "17.0"
+packages:
+  VLCKitSPM:
+    url: https://github.com/rursache/VLCKitSPM
+    branch: master
+targets:
+  TelecomTV:
+    type: application
+    platform: tvOS
+    sources:
+      - Sources/TelecomTV
+    dependencies:
+      - package: VLCKitSPM
+        product: VLCKitSPM
+    info:
+      path: Sources/TelecomTV/Info.plist
+      properties:
+        CFBundleDisplayName: 电信TV
+        UILaunchStoryboardName: ""
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+        NSLocalNetworkUsageDescription: 连接家中 IPTV 服务器播放直播
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.ying.iptv.tvos
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        TARGETED_DEVICE_FAMILY: "3"
+        SWIFT_VERSION: "5.0"
+        CODE_SIGNING_ALLOWED: "NO"
