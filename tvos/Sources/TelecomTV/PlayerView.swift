@@ -451,18 +451,10 @@ struct PlayerView: View {
                             Text("正在播放  \(cur.program)")
                                 .font(.body.weight(.semibold)).foregroundStyle(TVTheme.primary).lineLimit(1)
                         }
-                        if let nxt = store.nextProgram(for: channel) {
-                            Text("即将播放  \(nxt.program)")
-                                .font(.callout.weight(.medium)).foregroundStyle(TVTheme.secondary).lineLimit(1)
-                        }
                     } else {
                         Text("\(channel.name) · 回看")
                             .font(.body.weight(.semibold)).foregroundStyle(TVTheme.primary)
                     }
-                    Text(replayItem != nil
-                         ? "左右快退/快进30秒 · 上下换集 · 中间暂停 · Menu回直播"
-                         : "上下换台 · 左节目单 · 右换源 · 中间信息 · Menu返回")
-                        .font(.callout.weight(.medium)).foregroundStyle(TVTheme.tertiary)
                 }
                 Spacer()
                 Button("播放信息") { panel = .info }.buttonStyle(.card).opacity(0.9)
