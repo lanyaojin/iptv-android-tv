@@ -27,7 +27,9 @@ final class VLCView: UIView {
         guard let m = VLCMedia(url: url) else { return nil }
         // 低缓冲：目标换台 1 秒内出画
         m.addOptions(["network-caching": 300, "live-caching": 300,
-                      "clock-jitter": 0, "clock-synchro": 0])
+                      "clock-jitter": 0, "clock-synchro": 0,
+                      "audio-filter": "gain", "gain-value": "2.5",
+                      "deinterlace": 1, "deinterlace-mode": "yadif"])
         return m
     }
     func play(_ url: URL) {
@@ -36,7 +38,9 @@ final class VLCView: UIView {
         pendingURL = url
         players[standby].stop()
         players[standby].media = media(url)
+        players[standby].audio?.volume = 200
         players[standby].play()
+        players[standby].audio?.volume = 200
         timer?.invalidate()
         // 新台出首帧（playing 且有画面尺寸）才切，旧台继续播；2.5秒兜底强切
         var waited = 0.0
@@ -284,17 +288,18 @@ struct PlayerView: View {
         return HStack(spacing: 0) {
             // 分类
             VStack(alignment: .leading, spacing: 10) {
-                Text("频道分类").font(.title2.bold()).foregroundStyle(.white.opacity(0.75))
+                Text("分类").font(.title2.bold()).foregroundStyle(.white.opacity(0.75))
                 ForEach(store.groups, id: \.0) { name, list in
                     Button { guideGroup = name; guideChannel = list.first } label: {
-                        HStack { Text(name).font(.title3.bold()); Spacer()
-                            Text("\(list.count)").foregroundStyle(.white.opacity(0.75)) }
+                        HStack(spacing: 8) { Text(name).font(.title3.bold()).padding(.leading, 16)
+                            Spacer(minLength: 4)
+                            Text("\(list.count)").foregroundStyle(.white.opacity(0.75)).padding(.trailing, 4) }
                         .frame(maxWidth: .infinity).padding(.vertical, 6)
                     }.buttonStyle(.card).focused($focus, equals: "grp:\(name)")
                 }
                 Spacer()
                 Text("Menu 关闭").font(.callout).foregroundStyle(.white.opacity(0.75))
-            }.padding(24).frame(width: 250)
+            }.padding(20).frame(width: 232)
             // 频道
             VStack(alignment: .leading, spacing: 10) {
                 Text(g).font(.title2.bold()).foregroundStyle(.white.opacity(0.75))
@@ -370,7 +375,7 @@ struct PlayerView: View {
     func panelShell<Content: View>(title: String, @ViewBuilder content: () -> Content) -> some View {
         HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 14) {
-                Text(title).font(.largeTitle.bold())
+                Text(title).font(.largeTitle.bold()).foregroundStyle(.white)
                 content()
                 Spacer()
                 Text("Menu 关闭").font(.callout).foregroundStyle(.white.opacity(0.75))
@@ -397,7 +402,7 @@ struct PlayerView: View {
                         }.frame(maxWidth: .infinity).padding(.vertical, 8)
                     }.buttonStyle(.card)
                 }
-                Text("默认=GOP快切8084 · 转码AAC=8081 · 直连原始=4022")
+                Text("默认=GOP快切(已补增益) · 转码AAC=8081 · 直连原始=4022")
                     .font(.callout).foregroundStyle(.white.opacity(0.75))
             }
         }
@@ -420,7 +425,7 @@ struct PlayerView: View {
     func infoRow(_ k: String, _ v: String) -> some View {
         HStack(alignment: .top, spacing: 18) {
             Text(k).foregroundStyle(.white.opacity(0.75)).frame(width: 130, alignment: .leading)
-            Text(v).font(.title3).lineLimit(3)
+            Text(v).font(.title3).foregroundStyle(.white).lineLimit(3)
             Spacer()
         }
     }

@@ -18,6 +18,16 @@ struct Channel: Identifiable, Hashable {
     let logo: String?
     var sources: [Source]
     var url: URL { sources.first!.url }
+    // 当前节目截图（PVE 8085 抓帧，缓存120秒），失败回退台标
+    var snapshotURL: URL? {
+        for src in sources {
+            let a = src.url.absoluteString
+            if let r = a.range(of: "/rtp/") {
+                return URL(string: "http://192.168.6.2:8085/snap/rtp/" + String(a[r.upperBound...]))
+            }
+        }
+        return nil
+    }
 }
 
 struct ReplayItem: Identifiable, Hashable {
@@ -189,7 +199,7 @@ struct LogoView: View {
         ZStack {
             // 深色玻璃底：白色台标不再糊（Liquid Glass 深色材质+描边）
             RoundedRectangle(cornerRadius: 12)
-                .fill(LinearGradient(colors: [Color(white: 0.22), Color(white: 0.10)],
+                .fill(LinearGradient(colors: [Color(white: 0.34), Color(white: 0.20)],
                                      startPoint: .top, endPoint: .bottom))
             RoundedRectangle(cornerRadius: 12)
                 .strokeBorder(.white.opacity(0.28), lineWidth: 1.5)
@@ -235,7 +245,7 @@ struct ContentView: View {
                             }
                             .buttonStyle(.plain).padding(.vertical, 12).padding(.horizontal, 22)
                             .background((selectedGroup ?? store.groups.first?.0) == g
-                                        ? Color.red : Color.white.opacity(0.75))
+                                        ? Color(red: 0.08, green: 0.34, blue: 0.26) : Color.white.opacity(0.75))
                             .foregroundStyle((selectedGroup ?? store.groups.first?.0) == g ? .white : .black)
                             .clipShape(Capsule())
                         }
@@ -252,9 +262,25 @@ struct ContentView: View {
                                 Button { playing = ch; lastChannel = ch.name } label: {
                                     VStack(alignment: .leading, spacing: 10) {
                                         ZStack(alignment: .bottomLeading) {
-                                            RoundedRectangle(cornerRadius: 16).fill(Color(white: 0.16))
-                                            LogoView(logo: ch.logo, name: ch.name, w: 210, h: 118)
-                                                .frame(maxWidth: .infinity)
+                                            RoundedRectangle(cornerRadius: 16)
+                                                .fill(Color(white: 0.30))
+                                                .overlay(RoundedRectangle(cornerRadius: 16)
+                                                    .strokeBorder(.white.opacity(0.35), lineWidth: 1))
+                                            if let snap = ch.snapshotURL {
+                                                AsyncImage(url: snap) { phase in
+                                                    if let img = phase.image {
+                                                        img.resizable().scaledToFill()
+                                                    } else {
+                                                        LogoView(logo: ch.logo, name: ch.name, w: 210, h: 118)
+                                                            .frame(maxWidth: .infinity)
+                                                    }
+                                                }
+                                                .frame(height: 168).clipped()
+                                                .clipShape(RoundedRectangle(cornerRadius: 16))
+                                            } else {
+                                                LogoView(logo: ch.logo, name: ch.name, w: 210, h: 118)
+                                                    .frame(maxWidth: .infinity)
+                                            }
                                             HStack {
                                                 Text(String(format: "%03d", idx + 1))
                                                     .font(.callout.bold().monospacedDigit())
@@ -265,7 +291,7 @@ struct ContentView: View {
                                                 if !store.replay(for: ch).isEmpty {
                                                     Text("可回看").font(.callout.bold())
                                                         .padding(.horizontal, 10).padding(.vertical, 3)
-                                                        .background(Color.red).foregroundStyle(.white)
+                                                        .background(Color(red: 0.08, green: 0.34, blue: 0.26)).foregroundStyle(.white)
                                                         .clipShape(RoundedRectangle(cornerRadius: 8))
                                                 }
                                             }.padding(12)
