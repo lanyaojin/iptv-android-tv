@@ -15,64 +15,44 @@ enum TVTheme {
     static let live = Color.red
 }
 
-final class PreloadDelegate: NSObject, URLSessionDataDelegate {
-    static let shared = PreloadDelegate()
-    func urlSession(_ s: URLSession, dataTask: URLSessionDataTask,
-                    didReceive response: URLResponse,
-                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
-        completionHandler(.cancel)  // 已触发服务端缓存，立即断开不收流
-    }
-}
-
 final class VLCView: UIView {
-    // 双播放器：旧台不停播，新台首帧就绪再切（对标安卓电信TV）
-    private var players: [VLCMediaPlayer] = []
-    private var views: [UIView] = []
-    private var active = 0
-    private(set) var targetURL: URL?      // 当前正在播/正在等的目标（幂等判据）
+    // v18 单播放器验证：只保留一个 VLCMediaPlayer 和一个 drawable。
+    // v17 去 GOP 后切台仍闪退，隔离双播放器并发 stop/media/play、旧台延迟释放、
+    // standby 首帧切换等变量；代价是切台会短暂黑屏/连接卡，先保稳定。
+    private let singlePlayer = VLCMediaPlayer()
+    private let videoView = UIView()
+    private(set) var targetURL: URL?
     private var switchTimer: Timer?
     private var watchdogTimer: Timer?
     private var stallNotified = false
     private var isPausedByUser = false
-    private var preloadInFlight: Set<URL> = []
     private var playGeneration = 0
-    private var pendingURL: URL?
-    private var isSwitching = false
-    private var preloadCooldown: [URL: Date] = [:]
-    var player: VLCMediaPlayer { players[active] }
+    private var pendingWork: DispatchWorkItem?
+    var player: VLCMediaPlayer { singlePlayer }
     var hasFirstFrame: Bool { player.isPlaying && player.videoSize.width > 0 }
-    // 回调：首帧到达 / 长时间无首帧或播放错误（上层切备源或重试）
     var onFirstFrame: ((URL) -> Void)?
     var onStalled: ((URL) -> Void)?
-    // 画质/帧率增强开关（对标 APTV，默认开）
     var enhanceQuality = false
     var enhanceFrame = false
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .black
-        for _ in 0..<2 {
-            let v = UIView(); v.backgroundColor = .black
-            v.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-            addSubview(v); views.append(v)
-            let pl = VLCMediaPlayer(); pl.drawable = v; players.append(pl)
-        }
-        views[1].isHidden = true
+        videoView.backgroundColor = .black
+        videoView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        addSubview(videoView)
+        singlePlayer.drawable = videoView
     }
     required init?(coder: NSCoder) { fatalError() }
-    override func layoutSubviews() { super.layoutSubviews(); views.forEach { $0.frame = bounds } }
+    override func layoutSubviews() { super.layoutSubviews(); videoView.frame = bounds }
     private func media(_ url: URL) -> VLCMedia? {
         guard let m = VLCMedia(url: url) else { return nil }
-        // 低缓冲（小盒全局P0：caching 300-500ms，取400）：GOP缓存已备好首段，
-        // 1000ms 只会拖慢首帧；400ms 兼顾局域网抖动。8086 已是 AAC+音量x3，不再叠增益防削波
         var opts: [String: Any] = ["network-caching": 400, "live-caching": 400, "file-caching": 400,
                       "avcodec-hw": "videotoolbox", "skip-frames": 1,
                       "clock-jitter": 0, "clock-synchro": 0,
                       "deinterlace": enhanceFrame ? 1 : 0,
-                      // 帧率增强：yadif2x 倍帧去隔行（1080i50 -> 50p 插帧感）；关则普通 yadif
-                      "deinterlace-mode": "yadif"] // v10: yadif2x倍帧+锐化长时间播放内存/CPU爆涨闪退，改普通yadif
+                      "deinterlace-mode": "yadif"]
         if enhanceQuality {
-            // 画质增强：锐化 + 对比/饱和/亮度微调（APTV 同类）
-            opts["video-filter"] = "adjust" // v10去sharpen降负载
+            opts["video-filter"] = "adjust"
             opts["adjust-contrast"] = "1.08"
             opts["adjust-brightness"] = "1.02"
             opts["adjust-saturation"] = "1.10"
@@ -82,131 +62,94 @@ final class VLCView: UIView {
         return m
     }
     func play(_ url: URL) {
-        // 幂等：同一目标已在播或正在等首帧时绝不重启缓冲。
-        // v7 以 active 播放器判 URL，首帧前 SwiftUI 每次重绘（stats 每秒刷新）
-        // 都会 stop+重播 standby，冷进台永远等不到首帧 = 一直黑屏（v8 根因修复）。
-        if targetURL == url { return }
-        // v16 切台串行化：上一次切换未完成（timer 在跑且 standby 未切）时只记最新目标，
-        // 不并发 stop/media/play 双播放器（快速切台崩溃嫌疑）；当前切换完成/超时后再播最新。
-        if isSwitching { pendingURL = url; return }
-        isSwitching = true
+        if targetURL == url && pendingWork == nil { return }
         targetURL = url
         playGeneration += 1
         let gen = playGeneration
         stallNotified = false
         isPausedByUser = false
-        let standby = 1 - active
-        players[standby].stop()
-        players[standby].media = media(url)
-        // 音频淡入（小盒全局P0）：standby 静音等首帧，避免与旧台双路出声；
-        // 切过去后再 0→100 淡入，消除换台爆音/音量跳变
-        players[standby].play()
-        switchTimer?.invalidate()
-        // 新台出首帧才切，旧台继续播；无首帧不强切黑，超时上报上层切备源/重试。
+        // 快速连续切台只执行最后一次，避免对同一播放器高频 stop/media/play。
+        pendingWork?.cancel()
+        switchTimer?.invalidate(); switchTimer = nil
+        watchdogTimer?.invalidate(); watchdogTimer = nil
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.playGeneration == gen, self.targetURL == url else { return }
+            self.pendingWork = nil
+            self.singlePlayer.stop()
+            self.singlePlayer.media = self.media(url)
+            self.singlePlayer.play()
+            self.startSwitchTimer(url, gen: gen)
+        }
+        pendingWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: work)
+    }
+    private func startSwitchTimer(_ url: URL, gen: Int) {
         var waited = 0.0
         var errorWaited = 0.0
-        var firstFrameHits = 0  // 首帧双条件连续确认计数
+        var firstFrameHits = 0
         switchTimer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] t in
             guard let self, self.targetURL == url, self.playGeneration == gen else { t.invalidate(); return }
             waited += 0.05
-            let pl = self.players[standby]
-            // 首帧双条件（小盒全局P0）：isPlaying 与 videoSize>0 须同时成立，
-            // 且连续 2 次采样（100ms）都成立才切换，防瞬时假首帧切过去又黑屏
+            let pl = self.singlePlayer
             if pl.isPlaying && pl.videoSize.width > 0 { firstFrameHits += 1 } else { firstFrameHits = 0 }
             if firstFrameHits >= 2 {
-                t.invalidate(); self.isSwitching = false
-                self.views[standby].isHidden = false
-                self.bringSubviewToFront(self.views[standby])
-                self.views[self.active].isHidden = true
-                let old = self.active
-                self.active = standby
+                t.invalidate(); self.switchTimer = nil
                 self.onFirstFrame?(url)
-                self.startWatchdog(url)
-                // 延迟释放旧播放器，避免 stop+media=nil 与新台首帧同帧并发崩溃
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
-                    // v17 代次校验：0.6秒内再切台会复用old播放器且playGeneration递增，
-                    // 此时绝不能释放正在加载的新台
-                    guard let self, self.active != old, self.playGeneration == gen,
-                          self.pendingURL == nil, !self.isSwitching else { return }
-                    self.players[old].stop(); self.players[old].media = nil
-                }
-                if let pending = self.pendingURL, pending != url {
-                    self.pendingURL = nil; self.targetURL = nil; self.play(pending)
-                } else { self.pendingURL = nil }
+                self.startWatchdog(url, gen: gen)
                 return
             }
             if pl.state == .error || pl.state == .stopped { errorWaited += 0.05 } else { errorWaited = 0 }
-            let connectTimeout = url.absoluteString.contains(":8086/") ? 2.5 : 4.0  // v17 GOP连接超时缩短，快速降级8081不长黑屏
+            let connectTimeout = url.absoluteString.contains(":8086/") ? 2.5 : 4.0
             if (waited > connectTimeout || errorWaited > 1.0) && !self.stallNotified {
                 self.stallNotified = true
-                t.invalidate(); self.switchTimer = nil; self.isSwitching = false
-                if let pending = self.pendingURL, pending != url {
-                    self.pendingURL = nil; self.targetURL = nil; self.play(pending)
-                } else { self.pendingURL = nil; self.onStalled?(url) }
+                t.invalidate(); self.switchTimer = nil
+                self.onStalled?(url)
             }
         }
     }
-    // 切台后看门狗：已出画后流断/报错/长时间无画面，同样上报切备源
-    private func startWatchdog(_ url: URL) {
+    private func startWatchdog(_ url: URL, gen: Int) {
         watchdogTimer?.invalidate()
         var badWaited = 0.0
         watchdogTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] t in
-            guard let self, self.targetURL == url else { t.invalidate(); return }
-            let pl = self.player
+            guard let self, self.targetURL == url, self.playGeneration == gen else { t.invalidate(); return }
+            let pl = self.singlePlayer
             if self.isPausedByUser || pl.state == .paused { t.invalidate(); return }
             if pl.isPlaying && pl.videoSize.width > 0 { badWaited = 0; return }
             badWaited += 0.5
             if badWaited > 6.0 && !self.stallNotified {
                 self.stallNotified = true
-                t.invalidate()
+                t.invalidate(); self.watchdogTimer = nil
                 self.onStalled?(url)
             }
         }
     }
-    // 相邻台预热：只触发 GOP 缓存，收到响应头即取消，绝不下载直播流本体。
-    // 旧版 dataTask 不 cancel 且服务器忽略 Range，无限缓冲进内存 = 十几分钟闪退主因；
-    // 每台新建 URLSession 不 invalidate 同样泄漏，改单例无缓存 session + delegate 丢弃数据。
-    private static let preloadSession: URLSession = {
-        let cfg = URLSessionConfiguration.ephemeral
-        cfg.timeoutIntervalForRequest = 2; cfg.timeoutIntervalForResource = 2
-        cfg.urlCache = nil; cfg.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-        return URLSession(configuration: cfg, delegate: PreloadDelegate.shared, delegateQueue: nil)
-    }()
-    func preload(_ urls: [URL]) {
-        // 预热管理去重：同 URL 在飞/30 秒冷却内不重复触发；取消旧的无关预热由冷却表自然过期清理
-        let now = Date()
-        preloadCooldown = preloadCooldown.filter { now.timeIntervalSince($0.value) < 30 }
-        for u in Set(urls) {
-            if u == targetURL || preloadInFlight.contains(u) { continue }
-            if let last = preloadCooldown[u], now.timeIntervalSince(last) < 30 { continue }
-            preloadInFlight.insert(u); preloadCooldown[u] = now
-            let task = Self.preloadSession.dataTask(with: u)
-            task.resume()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
-                task.cancel(); self?.preloadInFlight.remove(u)
-            }
-        }
-    }
+    // v18 验证期停用相邻预热，彻底去掉预热连接变量。
+    func preload(_ urls: [URL]) {}
     func forceReplay(_ url: URL) {
-        // 强制重载同一 URL（唤醒恢复/增强开关/备源兜底）：清目标后走 standby 快切，
-        // 旧画面保留到新首帧，不先切黑。
         targetURL = nil
         play(url)
     }
-    func stop() { playGeneration += 1; pendingURL = nil; isSwitching = false; switchTimer?.invalidate(); switchTimer = nil; watchdogTimer?.invalidate(); watchdogTimer = nil; targetURL = nil; isPausedByUser = false; players.forEach { $0.stop() } }
+    func stop() {
+        playGeneration += 1
+        pendingWork?.cancel(); pendingWork = nil
+        switchTimer?.invalidate(); switchTimer = nil
+        watchdogTimer?.invalidate(); watchdogTimer = nil
+        targetURL = nil; isPausedByUser = false
+        singlePlayer.stop()
+    }
     func setPaused(_ paused: Bool) {
         isPausedByUser = paused
         if paused {
-            watchdogTimer?.invalidate(); watchdogTimer = nil  // v17 只停watchdog，不误杀切台switchTimer
-                player.pause()
+            watchdogTimer?.invalidate(); watchdogTimer = nil
+            singlePlayer.pause()
         } else {
-            player.play()
-            if let url = targetURL { stallNotified = false; startWatchdog(url) }
+            singlePlayer.play()
+            if let url = targetURL { stallNotified = false; startWatchdog(url, gen: playGeneration) }
         }
     }
     func togglePause() { setPaused(!isPausedByUser) }
     func seek(_ seconds: Double) {
-        if seconds >= 0 { player.jumpForward(seconds) } else { player.jumpBackward(-seconds) }
+        if seconds >= 0 { singlePlayer.jumpForward(seconds) } else { singlePlayer.jumpBackward(-seconds) }
     }
 }
 
