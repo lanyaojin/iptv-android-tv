@@ -156,8 +156,8 @@ final class ChannelStore: ObservableObject {
                first.url.absoluteString.contains(":8081/") {
                 let gop = first.url.absoluteString.replacingOccurrences(of: ":8081/", with: ":8086/")
                 let direct = first.url.absoluteString.replacingOccurrences(of: ":8081/", with: ":4022/")
-                // 默认走 GOP8086 快切（首帧最快+AAC增益），转码8081 作备源
-                if let u = URL(string: gop) { chans[i].sources.insert(Source(label: "GOP快切", url: u), at: 0) }
+                // v17 拿掉GOP默认：默认高清8081（AAC增益），GOP8086降为备选源手动切换
+                if let u = URL(string: gop) { chans[i].sources.append(Source(label: "GOP快切", url: u)) }
                 if let u = URL(string: direct) { chans[i].sources.append(Source(label: "直连原始", url: u)) }
             }
         }

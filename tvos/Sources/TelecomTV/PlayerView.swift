@@ -352,7 +352,7 @@ struct PlayerView: View {
                 }
             }
         }
-        .task(id: osdGeneration)  // v17 只绑osdGeneration，换源/sourceLabel变化不再重置7.5秒隐藏计时 {
+        .task(id: osdGeneration) {  // v17 只绑osdGeneration，换源不重置7.5秒隐藏计时
             // OSD 独立 7.5 秒隐藏计时，不受 stats 刷新/缓冲状态影响
             showOSD = true
             try? await Task.sleep(nanoseconds: 7_500_000_000)
@@ -654,7 +654,7 @@ struct PlayerView: View {
                         }.frame(maxWidth: .infinity).padding(.horizontal, 22).padding(.vertical, 10)
                     }.buttonStyle(.card)
                 }
-                Text("默认=GOP快切8086(AAC增益) · 转码AAC=8081 · 直连原始=4022")
+                Text("默认=高清8081(AAC增益) · GOP快切8086备选 · 直连原始=4022")
                     .font(.callout.weight(.medium)).foregroundStyle(TVTheme.tertiary)
                 Divider().padding(.vertical, 8)
                 enhanceToggle("画质增强", "对比 · 饱和", $enhanceQuality)
