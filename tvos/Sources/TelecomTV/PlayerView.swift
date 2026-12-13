@@ -31,6 +31,7 @@ final class VLCView: UIView {
     private var active = 0
     private(set) var targetURL: URL?      // 当前正在播/正在等的目标（幂等判据）
     private var timer: Timer?
+    private var fadeTimer: Timer?
     private var stallNotified = false
     private var isPausedByUser = false
     private var preloadInFlight: Set<URL> = []
@@ -58,8 +59,9 @@ final class VLCView: UIView {
     override func layoutSubviews() { super.layoutSubviews(); views.forEach { $0.frame = bounds } }
     private func media(_ url: URL) -> VLCMedia? {
         guard let m = VLCMedia(url: url) else { return nil }
-        // 低缓冲：目标换台 1 秒内出画。8086 已是 AAC+音量x3，客户端不再叠增益防削波
-        var opts: [String: Any] = ["network-caching": 1000, "live-caching": 1000, "file-caching": 1000,
+        // 低缓冲（小盒全局P0：caching 300-500ms，取400）：GOP缓存已备好首段，
+        // 1000ms 只会拖慢首帧；400ms 兼顾局域网抖动。8086 已是 AAC+音量x3，不再叠增益防削波
+        var opts: [String: Any] = ["network-caching": 400, "live-caching": 400, "file-caching": 400,
                       "avcodec-hw": "videotoolbox", "skip-frames": 1,
                       "clock-jitter": 0, "clock-synchro": 0,
                       "deinterlace": enhanceFrame ? 1 : 0,
@@ -85,26 +87,34 @@ final class VLCView: UIView {
         stallNotified = false
         isPausedByUser = false
         let standby = 1 - active
+        fadeTimer?.invalidate(); fadeTimer = nil
         players[standby].stop()
         players[standby].media = media(url)
-        players[standby].audio?.volume = 100
+        // 音频淡入（小盒全局P0）：standby 静音等首帧，避免与旧台双路出声；
+        // 切过去后再 0→100 淡入，消除换台爆音/音量跳变
+        players[standby].audio?.volume = 0
         players[standby].play()
-        players[standby].audio?.volume = 100
+        players[standby].audio?.volume = 0
         timer?.invalidate()
         // 新台出首帧才切，旧台继续播；无首帧不强切黑，超时上报上层切备源/重试。
         var waited = 0.0
         var errorWaited = 0.0
+        var firstFrameHits = 0  // 首帧双条件连续确认计数
         timer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] t in
             guard let self, self.targetURL == url else { t.invalidate(); return }
             waited += 0.05
             let pl = self.players[standby]
-            if pl.isPlaying && pl.videoSize.width > 0 {
+            // 首帧双条件（小盒全局P0）：isPlaying 与 videoSize>0 须同时成立，
+            // 且连续 2 次采样（100ms）都成立才切换，防瞬时假首帧切过去又黑屏
+            if pl.isPlaying && pl.videoSize.width > 0 { firstFrameHits += 1 } else { firstFrameHits = 0 }
+            if firstFrameHits >= 2 {
                 t.invalidate()
                 self.views[standby].isHidden = false
                 self.bringSubviewToFront(self.views[standby])
                 self.views[self.active].isHidden = true
                 self.players[self.active].stop(); self.players[self.active].media = nil
                 self.active = standby
+                self.fadeInAudio()
                 self.onFirstFrame?(url)
                 self.startWatchdog(url)
                 return
@@ -115,6 +125,18 @@ final class VLCView: UIView {
                 t.invalidate()
                 self.onStalled?(url)
             }
+        }
+    }
+    // 音频淡入：0→100，每 40ms +10，约 400ms 到满；新 play/stop/暂停都会取消
+    private func fadeInAudio() {
+        fadeTimer?.invalidate()
+        var vol = 0
+        player.audio?.volume = 0
+        fadeTimer = Timer.scheduledTimer(withTimeInterval: 0.04, repeats: true) { [weak self] t in
+            guard let self else { t.invalidate(); return }
+            vol += 10
+            self.player.audio?.volume = Int32(min(vol, 100))
+            if vol >= 100 { t.invalidate(); self.fadeTimer = nil }
         }
     }
     // 切台后看门狗：已出画后流断/报错/长时间无画面，同样上报切备源
@@ -167,6 +189,7 @@ final class VLCView: UIView {
     func stop() {
         // stop 解绑回调：防旧播放器/定时器回调引用已退出页面（weak self 之外再断引用链）
         timer?.invalidate(); timer = nil
+        fadeTimer?.invalidate(); fadeTimer = nil
         onFirstFrame = nil; onStalled = nil
         targetURL = nil; isPausedByUser = false
         preloadInFlight.removeAll()
@@ -176,8 +199,10 @@ final class VLCView: UIView {
         isPausedByUser = paused
         if paused {
             timer?.invalidate(); timer = nil  // watchdog 暂停即停，不再空转轮询
+            fadeTimer?.invalidate(); fadeTimer = nil
             player.pause()
         } else {
+            player.audio?.volume = 100
             player.play()
             if let url = targetURL { stallNotified = false; startWatchdog(url) }
         }
@@ -376,23 +401,29 @@ struct PlayerView: View {
 
     // 无首帧/断流兜底：直播依次切下一备源（GOP8086→转码8081→…→直连4022），
     // 全部试完后回 GOP 延迟重试；回看直接重载。
+    // 重试退避（小盒全局P0）：2→4→8→16→30 秒指数退避，30 秒封顶。
+    // 源全挂时不再每 2 秒无限猛重试打爆服务端/耗电；恢复后 stallCount 清零重新计。
+    var retryBackoffSeconds: Double { min(30.0, pow(2.0, Double(min(stallCount, 5)))) }
+    func scheduleRetry(_ url: URL) {
+        let delay = retryBackoffSeconds
+        stallRetryTask?.cancel()
+        stallRetryTask = Task {
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            if !Task.isCancelled && currentURL == url { vlcHolder.view.forceReplay(url) }
+        }
+    }
     func handleStall() {
         stallCount += 1
         connecting = true
         if replayItem != nil {
-            vlcHolder.view.forceReplay(currentURL)
+            scheduleRetry(currentURL)  // 回看同样退避，防坏流紧循环重载
             return
         }
         if sourceIndex + 1 < channel.sources.count {
             sourceIndex += 1   // currentURL 变化触发 updateUIView 播备源
         } else {
             sourceIndex = 0
-            let url = currentURL
-            stallRetryTask?.cancel()
-            stallRetryTask = Task {
-                try? await Task.sleep(nanoseconds: 2_000_000_000)
-                if !Task.isCancelled && currentURL == url { vlcHolder.view.forceReplay(url) }
-            }
+            scheduleRetry(currentURL)
         }
     }
     func seek(_ s: Double) {
