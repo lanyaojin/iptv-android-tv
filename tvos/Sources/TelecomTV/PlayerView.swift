@@ -30,7 +30,8 @@ final class VLCView: UIView {
     private var views: [UIView] = []
     private var active = 0
     private(set) var targetURL: URL?      // 当前正在播/正在等的目标（幂等判据）
-    private var timer: Timer?
+    private var switchTimer: Timer?
+    private var watchdogTimer: Timer?
     private var stallNotified = false
     private var isPausedByUser = false
     private var preloadInFlight: Set<URL> = []
@@ -100,12 +101,12 @@ final class VLCView: UIView {
         // 音频淡入（小盒全局P0）：standby 静音等首帧，避免与旧台双路出声；
         // 切过去后再 0→100 淡入，消除换台爆音/音量跳变
         players[standby].play()
-        timer?.invalidate()
+        switchTimer?.invalidate()
         // 新台出首帧才切，旧台继续播；无首帧不强切黑，超时上报上层切备源/重试。
         var waited = 0.0
         var errorWaited = 0.0
         var firstFrameHits = 0  // 首帧双条件连续确认计数
-        timer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] t in
+        switchTimer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] t in
             guard let self, self.targetURL == url, self.playGeneration == gen else { t.invalidate(); return }
             waited += 0.05
             let pl = self.players[standby]
@@ -123,7 +124,10 @@ final class VLCView: UIView {
                 self.startWatchdog(url)
                 // 延迟释放旧播放器，避免 stop+media=nil 与新台首帧同帧并发崩溃
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
-                    guard let self, self.active != old else { return }
+                    // v17 代次校验：0.6秒内再切台会复用old播放器且playGeneration递增，
+                    // 此时绝不能释放正在加载的新台
+                    guard let self, self.active != old, self.playGeneration == gen,
+                          self.pendingURL == nil, !self.isSwitching else { return }
                     self.players[old].stop(); self.players[old].media = nil
                 }
                 if let pending = self.pendingURL, pending != url {
@@ -132,9 +136,10 @@ final class VLCView: UIView {
                 return
             }
             if pl.state == .error || pl.state == .stopped { errorWaited += 0.05 } else { errorWaited = 0 }
-            if (waited > 6.0 || errorWaited > 1.5) && !self.stallNotified {
+            let connectTimeout = url.absoluteString.contains(":8086/") ? 2.5 : 4.0  // v17 GOP连接超时缩短，快速降级8081不长黑屏
+            if (waited > connectTimeout || errorWaited > 1.0) && !self.stallNotified {
                 self.stallNotified = true
-                t.invalidate(); self.timer = nil; self.isSwitching = false
+                t.invalidate(); self.switchTimer = nil; self.isSwitching = false
                 if let pending = self.pendingURL, pending != url {
                     self.pendingURL = nil; self.targetURL = nil; self.play(pending)
                 } else { self.pendingURL = nil; self.onStalled?(url) }
@@ -143,9 +148,9 @@ final class VLCView: UIView {
     }
     // 切台后看门狗：已出画后流断/报错/长时间无画面，同样上报切备源
     private func startWatchdog(_ url: URL) {
-        timer?.invalidate()
+        watchdogTimer?.invalidate()
         var badWaited = 0.0
-        timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] t in
+        watchdogTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] t in
             guard let self, self.targetURL == url else { t.invalidate(); return }
             let pl = self.player
             if self.isPausedByUser || pl.state == .paused { t.invalidate(); return }
@@ -188,11 +193,11 @@ final class VLCView: UIView {
         targetURL = nil
         play(url)
     }
-    func stop() { playGeneration += 1; pendingURL = nil; isSwitching = false; timer?.invalidate(); timer = nil; targetURL = nil; isPausedByUser = false; players.forEach { $0.stop() } }
+    func stop() { playGeneration += 1; pendingURL = nil; isSwitching = false; switchTimer?.invalidate(); switchTimer = nil; watchdogTimer?.invalidate(); watchdogTimer = nil; targetURL = nil; isPausedByUser = false; players.forEach { $0.stop() } }
     func setPaused(_ paused: Bool) {
         isPausedByUser = paused
         if paused {
-            timer?.invalidate(); timer = nil  // watchdog 暂停即停，不再空转轮询
+            watchdogTimer?.invalidate(); watchdogTimer = nil  // v17 只停watchdog，不误杀切台switchTimer
                 player.pause()
         } else {
             player.play()
@@ -324,11 +329,11 @@ struct PlayerView: View {
             }
         }
         .onPlayPauseCommand {
-            vlcHolder.view.togglePause(); paused.toggle(); showOSD = true
+            vlcHolder.view.togglePause(); paused.toggle(); showOSD = true; osdGeneration += 1
         }
         .onExitCommand {
             if panel != .none { panel = .none; focus = "player" }
-            else if replayItem != nil { replayItem = nil; paused = false; showOSD = true }
+            else if replayItem != nil { replayItem = nil; paused = false; showOSD = true; osdGeneration += 1 }
             else { onExit() }
         }
         .onChange(of: focus) { _, f in
@@ -347,7 +352,7 @@ struct PlayerView: View {
                 }
             }
         }
-        .task(id: "\(channel.id)|\(sourceLabel)|\(replayItem?.id ?? "")|\(osdGeneration)") {
+        .task(id: osdGeneration)  // v17 只绑osdGeneration，换源/sourceLabel变化不再重置7.5秒隐藏计时 {
             // OSD 独立 7.5 秒隐藏计时，不受 stats 刷新/缓冲状态影响
             showOSD = true
             try? await Task.sleep(nanoseconds: 7_500_000_000)
@@ -363,11 +368,11 @@ struct PlayerView: View {
         .onAppear {
             vlcHolder.view.enhanceQuality = enhanceQuality
             vlcHolder.view.enhanceFrame = enhanceFrame
-            vlcHolder.view.onFirstFrame = { _ in
-                DispatchQueue.main.async { connecting = false; stallCount = 0 }
+            vlcHolder.view.onFirstFrame = { url in
+                DispatchQueue.main.async { guard url == currentURL else { return }; connecting = false; stallCount = 0 }
             }
-            vlcHolder.view.onStalled = { _ in
-                DispatchQueue.main.async { handleStall() }
+            vlcHolder.view.onStalled = { url in
+                DispatchQueue.main.async { guard url == currentURL else { return }; handleStall() }
             }
             if vlcHolder.view.hasFirstFrame { connecting = false }
             focus = "player"; preloadNeighbors()
@@ -413,12 +418,15 @@ struct PlayerView: View {
             stats = "线路无响应，已停止自动重试"
             return
         }
-        connecting = true
+        connecting = !vlcHolder.view.hasFirstFrame  // 旧画面还在时不弹连接卡遮黑
         if replayItem != nil {
             scheduleRetry(currentURL)  // 回看同样退避，防坏流紧循环重载
             return
         }
-        if sourceIndex + 1 < channel.sources.count {
+        if currentURL.absoluteString.contains(":8086/"),
+           let i = channel.sources.firstIndex(where: { $0.url.absoluteString.contains(":8081/") }) {
+            sourceIndex = i    // v17 GOP无首帧直接降级转码8081，不逐个试其他源长黑屏
+        } else if sourceIndex + 1 < channel.sources.count {
             sourceIndex += 1   // currentURL 变化触发 updateUIView 播备源
         } else {
             sourceIndex = 0
@@ -458,7 +466,7 @@ struct PlayerView: View {
     }
     func playLive(_ ch: Channel) {
         channel = ch; sourceIndex = 0; replayItem = nil; paused = false
-        panel = .none; focus = "player"
+        panel = .none; focus = "player"; osdGeneration += 1; connecting = !vlcHolder.view.hasFirstFrame
     }
 
     // MARK: OSD
@@ -705,13 +713,13 @@ struct PlayerView: View {
         let all = store.channels
         guard let i = all.firstIndex(where: { $0.name == channel.name }), all.count > 2 else { return }
         let urls = [all[(i + 1) % all.count], all[(i - 1 + all.count) % all.count]]
-            .compactMap { $0.sources.first?.url }
+            .compactMap { $0.sources.first?.url }.filter { $0.absoluteString.contains(":8086/") }  // 只预热GOP，网络源预热无收益
         vlcHolder.view.preload(urls)
     }
     func switchChannel(_ delta: Int) {
         let all = store.channels
         guard let i = all.firstIndex(where: { $0.name == channel.name }), !all.isEmpty else { return }
         channel = all[(i + delta + all.count) % all.count]
-        sourceIndex = 0; replayItem = nil; paused = false; osdPinned = false; stallCount = 0; connecting = true; osdGeneration += 1
+        sourceIndex = 0; replayItem = nil; paused = false; osdPinned = false; stallCount = 0; connecting = !vlcHolder.view.hasFirstFrame; osdGeneration += 1
     }
 }
