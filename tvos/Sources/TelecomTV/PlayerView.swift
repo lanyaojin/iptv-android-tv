@@ -12,7 +12,7 @@ final class VLCView: UIView {
     required init?(coder: NSCoder) { fatalError() }
     func play(_ url: URL) {
         player.stop()
-        let media = VLCMedia(url: url)
+        guard let media = VLCMedia(url: url) else { return }
         media.addOptions(["network-caching": 1000])
         player.media = media
         player.play()
