@@ -34,6 +34,9 @@ final class VLCView: UIView {
     private var stallNotified = false
     private var isPausedByUser = false
     private var preloadInFlight: Set<URL> = []
+    private var playGeneration = 0
+    private var pendingURL: URL?
+    private var isSwitching = false
     private var preloadCooldown: [URL: Date] = [:]
     var player: VLCMediaPlayer { players[active] }
     var hasFirstFrame: Bool { player.isPlaying && player.videoSize.width > 0 }
@@ -82,7 +85,13 @@ final class VLCView: UIView {
         // v7 以 active 播放器判 URL，首帧前 SwiftUI 每次重绘（stats 每秒刷新）
         // 都会 stop+重播 standby，冷进台永远等不到首帧 = 一直黑屏（v8 根因修复）。
         if targetURL == url { return }
+        // v16 切台串行化：上一次切换未完成（timer 在跑且 standby 未切）时只记最新目标，
+        // 不并发 stop/media/play 双播放器（快速切台崩溃嫌疑）；当前切换完成/超时后再播最新。
+        if isSwitching { pendingURL = url; return }
+        isSwitching = true
         targetURL = url
+        playGeneration += 1
+        let gen = playGeneration
         stallNotified = false
         isPausedByUser = false
         let standby = 1 - active
@@ -97,29 +106,38 @@ final class VLCView: UIView {
         var errorWaited = 0.0
         var firstFrameHits = 0  // 首帧双条件连续确认计数
         timer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] t in
-            guard let self, self.targetURL == url else { t.invalidate(); return }
+            guard let self, self.targetURL == url, self.playGeneration == gen else { t.invalidate(); return }
             waited += 0.05
             let pl = self.players[standby]
             // 首帧双条件（小盒全局P0）：isPlaying 与 videoSize>0 须同时成立，
             // 且连续 2 次采样（100ms）都成立才切换，防瞬时假首帧切过去又黑屏
             if pl.isPlaying && pl.videoSize.width > 0 { firstFrameHits += 1 } else { firstFrameHits = 0 }
             if firstFrameHits >= 2 {
-                t.invalidate()
+                t.invalidate(); self.isSwitching = false
                 self.views[standby].isHidden = false
                 self.bringSubviewToFront(self.views[standby])
                 self.views[self.active].isHidden = true
-                self.players[self.active].stop(); self.players[self.active].media = nil
+                let old = self.active
                 self.active = standby
-                self.player.audio?.volume = 100
                 self.onFirstFrame?(url)
                 self.startWatchdog(url)
+                // 延迟释放旧播放器，避免 stop+media=nil 与新台首帧同帧并发崩溃
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+                    guard let self, self.active != old else { return }
+                    self.players[old].stop(); self.players[old].media = nil
+                }
+                if let pending = self.pendingURL, pending != url {
+                    self.pendingURL = nil; self.targetURL = nil; self.play(pending)
+                } else { self.pendingURL = nil }
                 return
             }
             if pl.state == .error || pl.state == .stopped { errorWaited += 0.05 } else { errorWaited = 0 }
             if (waited > 6.0 || errorWaited > 1.5) && !self.stallNotified {
                 self.stallNotified = true
-                t.invalidate()
-                self.onStalled?(url)
+                t.invalidate(); self.timer = nil; self.isSwitching = false
+                if let pending = self.pendingURL, pending != url {
+                    self.pendingURL = nil; self.targetURL = nil; self.play(pending)
+                } else { self.pendingURL = nil; self.onStalled?(url) }
             }
         }
     }
@@ -170,7 +188,7 @@ final class VLCView: UIView {
         targetURL = nil
         play(url)
     }
-    func stop() { timer?.invalidate(); timer = nil; targetURL = nil; isPausedByUser = false; players.forEach { $0.stop() } }
+    func stop() { playGeneration += 1; pendingURL = nil; isSwitching = false; timer?.invalidate(); timer = nil; targetURL = nil; isPausedByUser = false; players.forEach { $0.stop() } }
     func setPaused(_ paused: Bool) {
         isPausedByUser = paused
         if paused {
