@@ -118,7 +118,8 @@ final class ChannelStore: ObservableObject {
                first.url.absoluteString.contains(":8081/") {
                 let gop = first.url.absoluteString.replacingOccurrences(of: ":8081/", with: ":8084/")
                 let direct = first.url.absoluteString.replacingOccurrences(of: ":8081/", with: ":4022/")
-                if let u = URL(string: gop) { chans[i].sources.append(Source(label: "GOP快切", url: u)) }
+                // 默认走 GOP8084 快切（首帧最快），转码8081 作备源
+                if let u = URL(string: gop) { chans[i].sources.insert(Source(label: "GOP快切", url: u), at: 0) }
                 if let u = URL(string: direct) { chans[i].sources.append(Source(label: "直连原始", url: u)) }
             }
         }

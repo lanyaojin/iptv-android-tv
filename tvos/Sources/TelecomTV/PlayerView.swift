@@ -3,21 +3,67 @@ import UIKit
 import VLCKitSPM
 
 final class VLCView: UIView {
-    let player = VLCMediaPlayer()
+    // 双播放器：旧台不停播，新台首帧就绪再切（对标安卓电信TV）
+    private var players: [VLCMediaPlayer] = []
+    private var views: [UIView] = []
+    private var active = 0
+    private var pendingURL: URL?
+    private var timer: Timer?
+    var player: VLCMediaPlayer { players[active] }
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .black
-        player.drawable = self
+        for _ in 0..<2 {
+            let v = UIView(); v.backgroundColor = .black
+            v.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            addSubview(v); views.append(v)
+            let pl = VLCMediaPlayer(); pl.drawable = v; players.append(pl)
+        }
+        views[1].isHidden = true
     }
     required init?(coder: NSCoder) { fatalError() }
-    func play(_ url: URL) {
-        player.stop()
-        guard let media = VLCMedia(url: url) else { return }
-        media.addOptions(["network-caching": 800, "clock-jitter": 0])
-        player.media = media
-        player.play()
+    override func layoutSubviews() { super.layoutSubviews(); views.forEach { $0.frame = bounds } }
+    private func media(_ url: URL) -> VLCMedia? {
+        guard let m = VLCMedia(url: url) else { return nil }
+        // 低缓冲：目标换台 1 秒内出画
+        m.addOptions(["network-caching": 300, "live-caching": 300,
+                      "clock-jitter": 0, "clock-synchro": 0])
+        return m
     }
-    func stop() { player.stop() }
+    func play(_ url: URL) {
+        if player.media?.url == url && player.isPlaying { return }
+        let standby = 1 - active
+        pendingURL = url
+        players[standby].stop()
+        players[standby].media = media(url)
+        players[standby].play()
+        timer?.invalidate()
+        // 新台出首帧（playing 且有画面尺寸）才切，旧台继续播；2.5秒兜底强切
+        var waited = 0.0
+        timer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] t in
+            guard let self, self.pendingURL == url else { t.invalidate(); return }
+            waited += 0.05
+            let pl = self.players[standby]
+            if (pl.isPlaying && pl.videoSize.width > 0) || waited > 2.5 {
+                t.invalidate()
+                self.views[standby].isHidden = false
+                self.bringSubviewToFront(self.views[standby])
+                self.views[self.active].isHidden = true
+                self.players[self.active].stop()
+                self.active = standby
+                self.pendingURL = nil
+            }
+        }
+    }
+    // 相邻台预热：拉一小段触发 8084 GOP 缓存，换台直接命中
+    func preload(_ urls: [URL]) {
+        for u in urls {
+            var req = URLRequest(url: u); req.timeoutInterval = 3
+            req.setValue("bytes=0-262143", forHTTPHeaderField: "Range")
+            URLSession.shared.dataTask(with: req) { _, _, _ in }.resume()
+        }
+    }
+    func stop() { timer?.invalidate(); players.forEach { $0.stop() } }
     func togglePause() { player.isPlaying ? player.pause() : player.play() }
     func seek(_ seconds: Double) {
         if seconds >= 0 { player.jumpForward(seconds) } else { player.jumpBackward(-seconds) }
@@ -147,7 +193,8 @@ struct PlayerView: View {
                 updateStats()
             }
         }
-        .onAppear { focus = "player" }
+        .onAppear { focus = "player"; preloadNeighbors() }
+        .onChange(of: channel.id) { _, _ in preloadNeighbors() }
     }
 
     func seek(_ s: Double) {
@@ -350,7 +397,7 @@ struct PlayerView: View {
                         }.frame(maxWidth: .infinity).padding(.vertical, 8)
                     }.buttonStyle(.card)
                 }
-                Text("默认=转码AAC · GOP快切=8084缓存 · 直连原始=4022")
+                Text("默认=GOP快切8084 · 转码AAC=8081 · 直连原始=4022")
                     .font(.callout).foregroundStyle(.white.opacity(0.75))
             }
         }
@@ -378,6 +425,13 @@ struct PlayerView: View {
         }
     }
 
+    func preloadNeighbors() {
+        let all = store.channels
+        guard let i = all.firstIndex(where: { $0.name == channel.name }), all.count > 2 else { return }
+        let urls = [all[(i + 1) % all.count], all[(i - 1 + all.count) % all.count]]
+            .compactMap { $0.sources.first?.url }
+        vlcHolder.view.preload(urls)
+    }
     func switchChannel(_ delta: Int) {
         let all = store.channels
         guard let i = all.firstIndex(where: { $0.name == channel.name }), !all.isEmpty else { return }
