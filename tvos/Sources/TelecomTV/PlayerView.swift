@@ -208,6 +208,7 @@ struct PlayerView: View {
     @State var panel: Panel = .none
     @State var showOSD = true
     @State var osdPinned = false
+    @State var osdGeneration = 0
     @State var replayItem: ReplayItem?
     @State var paused = false
     @State var stats = ""
@@ -277,7 +278,8 @@ struct PlayerView: View {
             if panel == .none {
                 Button("") {
                     if replayItem != nil { vlcHolder.view.togglePause(); paused.toggle() }
-                    osdPinned.toggle(); showOSD = true
+                    // v15 hotfix: select 只唤出 OSD 并重启独立隐藏计时，不再永久 pin（OSD 常驻根因）
+                    osdPinned = false; showOSD = true; osdGeneration += 1
                 }
                 .opacity(0.01).focused($focus, equals: "player")
             }
@@ -327,15 +329,17 @@ struct PlayerView: View {
                 }
             }
         }
-        .task(id: channel.id + sourceLabel + (replayItem?.id ?? "")) {
+        .task(id: "\(channel.id)|\(sourceLabel)|\(replayItem?.id ?? "")|\(osdGeneration)") {
+            // OSD 独立 7.5 秒隐藏计时，不受 stats 刷新/缓冲状态影响
             showOSD = true
             try? await Task.sleep(nanoseconds: 7_500_000_000)
-            if panel == .none && !osdPinned { showOSD = false }
+            if !Task.isCancelled && panel == .none { showOSD = false; osdPinned = false }
         }
         .task {
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
-                if panel == .none && showOSD || panel == .info { updateStats() }
+                if vlcHolder.view.hasFirstFrame && connecting { connecting = false }
+                if (panel == .none && showOSD) || panel == .info { updateStats() }
             }
         }
         .onAppear {
@@ -361,7 +365,8 @@ struct PlayerView: View {
         .onChange(of: scenePhase) { _, phase in
             // Apple TV 睡眠唤醒/回前台：直播流已过期、播放器多已被系统停掉，
             // 强制重载当前频道直播（回看则重载回看），不再停在黑屏。
-            if phase == .active {
+            if phase == .active && !vlcHolder.view.hasFirstFrame {
+                // 自动恢复开（争议项保留），但仅异常/无首帧时重载，正常播放不打断
                 paused = false; stallRetryTask?.cancel()
                 connecting = true
                 vlcHolder.view.forceReplay(currentURL)
@@ -384,6 +389,12 @@ struct PlayerView: View {
     }
     func handleStall() {
         stallCount += 1
+        // v15 hotfix: 重试上限 4 次（争议项定版），超限停重试防状态机紧循环闪退
+        if stallCount > 4 {
+            connecting = false; showOSD = true; osdGeneration += 1
+            stats = "线路无响应，已停止自动重试"
+            return
+        }
         connecting = true
         if replayItem != nil {
             scheduleRetry(currentURL)  // 回看同样退避，防坏流紧循环重载
@@ -683,6 +694,6 @@ struct PlayerView: View {
         let all = store.channels
         guard let i = all.firstIndex(where: { $0.name == channel.name }), !all.isEmpty else { return }
         channel = all[(i + delta + all.count) % all.count]
-        sourceIndex = 0; replayItem = nil; paused = false; osdPinned = false
+        sourceIndex = 0; replayItem = nil; paused = false; osdPinned = false; stallCount = 0; connecting = true; osdGeneration += 1
     }
 }

@@ -367,8 +367,11 @@ struct ContentView: View {
     }
     // 冷启动/被系统回收后重开：自动进上次频道直播（v7 只写 lastChannel 从不读）
     func openLastChannel() {
-        guard !didAutoOpen, playing == nil, pendingChannel.isEmpty, !lastChannel.isEmpty,
-              let ch = store.channels.first(where: { $0.name == lastChannel }) else { return }
+        // 自动恢复开（争议项保留）带校验：频道须存在且有可用源，坏状态清掉回首页防闪退循环
+        guard !didAutoOpen, playing == nil, pendingChannel.isEmpty, !lastChannel.isEmpty else { return }
+        guard let ch = store.channels.first(where: { $0.name == lastChannel }), !ch.sources.isEmpty else {
+            lastChannel = ""; return
+        }
         didAutoOpen = true
         playing = ch
     }
