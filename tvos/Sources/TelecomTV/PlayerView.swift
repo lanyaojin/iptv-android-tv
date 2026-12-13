@@ -31,7 +31,6 @@ final class VLCView: UIView {
     private var active = 0
     private(set) var targetURL: URL?      // 当前正在播/正在等的目标（幂等判据）
     private var timer: Timer?
-    private var fadeTimer: Timer?
     private var stallNotified = false
     private var isPausedByUser = false
     private var preloadInFlight: Set<URL> = []
@@ -87,14 +86,11 @@ final class VLCView: UIView {
         stallNotified = false
         isPausedByUser = false
         let standby = 1 - active
-        fadeTimer?.invalidate(); fadeTimer = nil
         players[standby].stop()
         players[standby].media = media(url)
         // 音频淡入（小盒全局P0）：standby 静音等首帧，避免与旧台双路出声；
         // 切过去后再 0→100 淡入，消除换台爆音/音量跳变
-        players[standby].audio?.volume = 0
         players[standby].play()
-        players[standby].audio?.volume = 0
         timer?.invalidate()
         // 新台出首帧才切，旧台继续播；无首帧不强切黑，超时上报上层切备源/重试。
         var waited = 0.0
@@ -114,7 +110,7 @@ final class VLCView: UIView {
                 self.views[self.active].isHidden = true
                 self.players[self.active].stop(); self.players[self.active].media = nil
                 self.active = standby
-                self.fadeInAudio()
+                self.player.audio?.volume = 100
                 self.onFirstFrame?(url)
                 self.startWatchdog(url)
                 return
@@ -125,18 +121,6 @@ final class VLCView: UIView {
                 t.invalidate()
                 self.onStalled?(url)
             }
-        }
-    }
-    // 音频淡入：0→100，每 40ms +10，约 400ms 到满；新 play/stop/暂停都会取消
-    private func fadeInAudio() {
-        fadeTimer?.invalidate()
-        var vol = 0
-        player.audio?.volume = 0
-        fadeTimer = Timer.scheduledTimer(withTimeInterval: 0.04, repeats: true) { [weak self] t in
-            guard let self else { t.invalidate(); return }
-            vol += 10
-            self.player.audio?.volume = Int32(min(vol, 100))
-            if vol >= 100 { t.invalidate(); self.fadeTimer = nil }
         }
     }
     // 切台后看门狗：已出画后流断/报错/长时间无画面，同样上报切备源
@@ -186,23 +170,13 @@ final class VLCView: UIView {
         targetURL = nil
         play(url)
     }
-    func stop() {
-        // stop 解绑回调：防旧播放器/定时器回调引用已退出页面（weak self 之外再断引用链）
-        timer?.invalidate(); timer = nil
-        fadeTimer?.invalidate(); fadeTimer = nil
-        onFirstFrame = nil; onStalled = nil
-        targetURL = nil; isPausedByUser = false
-        preloadInFlight.removeAll()
-        players.forEach { $0.stop(); $0.media = nil; $0.delegate = nil }
-    }
+    func stop() { timer?.invalidate(); timer = nil; targetURL = nil; isPausedByUser = false; players.forEach { $0.stop() } }
     func setPaused(_ paused: Bool) {
         isPausedByUser = paused
         if paused {
             timer?.invalidate(); timer = nil  // watchdog 暂停即停，不再空转轮询
-            fadeTimer?.invalidate(); fadeTimer = nil
-            player.pause()
+                player.pause()
         } else {
-            player.audio?.volume = 100
             player.play()
             if let url = targetURL { stallNotified = false; startWatchdog(url) }
         }
@@ -367,13 +341,10 @@ struct PlayerView: View {
         .onAppear {
             vlcHolder.view.enhanceQuality = enhanceQuality
             vlcHolder.view.enhanceFrame = enhanceFrame
-            let holder = vlcHolder
-            holder.view.onFirstFrame = { [weak holder] _ in
-                guard holder != nil else { return }
+            vlcHolder.view.onFirstFrame = { _ in
                 DispatchQueue.main.async { connecting = false; stallCount = 0 }
             }
-            holder.view.onStalled = { [weak holder] _ in
-                guard holder != nil else { return }
+            vlcHolder.view.onStalled = { _ in
                 DispatchQueue.main.async { handleStall() }
             }
             if vlcHolder.view.hasFirstFrame { connecting = false }
@@ -382,7 +353,6 @@ struct PlayerView: View {
         .onDisappear {
             stallRetryTask?.cancel(); stallRetryTask = nil
             seekHintTask?.cancel(); seekHintTask = nil
-            vlcHolder.view.stop()
         }
         .onChange(of: channel.id) { _, _ in
             stallRetryTask?.cancel(); stallRetryTask = nil

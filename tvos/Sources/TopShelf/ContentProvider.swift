@@ -3,7 +3,9 @@ import Foundation
 
 final class ContentProvider: TVTopShelfContentProvider {
     override func loadTopShelfContent() async -> (any TVTopShelfContent)? {
-        let channels = await Self.fetchChannels()
+        var channels = await Self.fetchChannels()
+        // CCTV1 当前节目截图作首项预览
+        if let i = channels.firstIndex(where: { $0.name.hasPrefix("CCTV1") && !$0.name.contains("4K") }) { channels.insert(channels.remove(at: i), at: 0) }
         let items: [TVTopShelfSectionedItem] = channels.map { ch in
             let item = TVTopShelfSectionedItem(identifier: ch.name)
             item.title = ch.name
