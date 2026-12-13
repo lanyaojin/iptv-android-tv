@@ -19,7 +19,7 @@ final class VLCView: UIView {
     }
     func stop() { player.stop() }
     func togglePause() { player.isPlaying ? player.pause() : player.play() }
-    func seek(_ seconds: Int32) {
+    func seek(_ seconds: Double) {
         if seconds >= 0 { player.jumpForward(seconds) } else { player.jumpBackward(-seconds) }
     }
 }
@@ -150,7 +150,7 @@ struct PlayerView: View {
         .onAppear { focus = "player" }
     }
 
-    func seek(_ s: Int32) {
+    func seek(_ s: Double) {
         vlcHolder.view.seek(s)
         seekHint = s > 0 ? "快进 30 秒" : "快退 30 秒"
         Task { try? await Task.sleep(nanoseconds: 1_200_000_000); seekHint = "" }
