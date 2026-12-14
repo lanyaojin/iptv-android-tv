@@ -123,8 +123,19 @@ final class VLCView: UIView {
             }
         }
     }
-    // v18 验证期停用相邻预热，彻底去掉预热连接变量。
-    func preload(_ urls: [URL]) {}
+    // v23 相邻预热（成熟 IPTV 做法）：只预热服务端 GOP 缓存，收到响应头即取消，
+    // 不解码、不占播放器；单飞取消上一批，防快速切台连接堆积（v11 教训）。
+    private var preloadTasks: [URLSessionDataTask] = []
+    func preload(_ urls: [URL]) {
+        preloadTasks.forEach { $0.cancel() }; preloadTasks = []
+        for u in urls.prefix(2) {
+            var req = URLRequest(url: u); req.timeoutInterval = 3
+            req.setValue("bytes=0-131071", forHTTPHeaderField: "Range")
+            let t = URLSession.shared.dataTask(with: req) { _, _, _ in }
+            preloadTasks.append(t); t.resume()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { t.cancel() }
+        }
+    }
     func forceReplay(_ url: URL) {
         targetURL = nil
         play(url)
@@ -187,6 +198,7 @@ struct PlayerView: View {
     @State var bufferingStreak = 0
     @State var stallRetryTask: Task<Void, Never>?
     @State var seekHintTask: Task<Void, Never>?
+    @State var osdHideTask: Task<Void, Never>?
     @StateObject var vlcHolder = VLCHolder()
     @AppStorage("enhanceQuality") var enhanceQuality = true
     @AppStorage("enhanceFrame") var enhanceFrame = true
@@ -253,7 +265,7 @@ struct PlayerView: View {
                 Button("") {
                     if replayItem != nil { vlcHolder.view.togglePause(); paused.toggle() }
                     // v15 hotfix: select 只唤出 OSD 并重启独立隐藏计时，不再永久 pin（OSD 常驻根因）
-                    osdPinned = false; showOSD = true; osdGeneration += 1
+                    flashOSD()
                 }
                 .opacity(0.01).focused($focus, equals: "player")
             }
@@ -280,11 +292,11 @@ struct PlayerView: View {
             }
         }
         .onPlayPauseCommand {
-            vlcHolder.view.togglePause(); paused.toggle(); showOSD = true; osdGeneration += 1
+            vlcHolder.view.togglePause(); paused.toggle(); flashOSD()
         }
         .onExitCommand {
             if panel != .none { panel = .none; focus = "player" }
-            else if replayItem != nil { replayItem = nil; paused = false; showOSD = true; osdGeneration += 1 }
+            else if replayItem != nil { replayItem = nil; paused = false; flashOSD() }
             else { onExit() }
         }
         .onChange(of: focus) { _, f in
@@ -303,12 +315,6 @@ struct PlayerView: View {
                 }
             }
         }
-        .task(id: osdGeneration) {  // v17 只绑osdGeneration，换源不重置7.5秒隐藏计时
-            // OSD 独立 7.5 秒隐藏计时，不受 stats 刷新/缓冲状态影响
-            showOSD = true
-            try? await Task.sleep(nanoseconds: 7_500_000_000)
-            if !Task.isCancelled && panel == .none { showOSD = false; osdPinned = false }
-        }
         .task {
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
@@ -326,11 +332,12 @@ struct PlayerView: View {
                 DispatchQueue.main.async { guard url == currentURL else { return }; handleStall() }
             }
             if vlcHolder.view.hasFirstFrame { connecting = false }
-            focus = "player"; preloadNeighbors()
+            focus = "player"; flashOSD(); preloadNeighbors()
         }
         .onDisappear {
             stallRetryTask?.cancel(); stallRetryTask = nil
             seekHintTask?.cancel(); seekHintTask = nil
+            osdHideTask?.cancel(); osdHideTask = nil
         }
         .onChange(of: channel.id) { _, _ in
             stallRetryTask?.cancel(); stallRetryTask = nil
@@ -348,6 +355,16 @@ struct PlayerView: View {
         }
     }
 
+    // v23 OSD 独立隐藏计时：不用 SwiftUI .task(id:)（stats/连接状态重绘会干扰），
+    // 显式可取消 Task，5 秒无条件隐藏（面板打开也隐藏），杜绝常驻。
+    func flashOSD() {
+        showOSD = true; osdPinned = false
+        osdHideTask?.cancel()
+        osdHideTask = Task {
+            try? await Task.sleep(nanoseconds: 5_000_000_000)
+            if !Task.isCancelled { withAnimation(.easeOut(duration: 0.35)) { showOSD = false } }
+        }
+    }
     // 无首帧/断流兜底：直播依次切下一备源（GOP8086→转码8081→…→直连4022），
     // 全部试完后回 GOP 延迟重试；回看直接重载。
     // 重试退避（小盒全局P0）：2→4→8→16→30 秒指数退避，30 秒封顶。
@@ -365,7 +382,7 @@ struct PlayerView: View {
         stallCount += 1
         // v15 hotfix: 重试上限 4 次（争议项定版），超限停重试防状态机紧循环闪退
         if stallCount > 4 {
-            connecting = false; showOSD = true; osdGeneration += 1
+            connecting = false; flashOSD()
             stats = "线路无响应，已停止自动重试"
             return
         }
@@ -419,7 +436,7 @@ struct PlayerView: View {
     }
     func playLive(_ ch: Channel) {
         channel = ch; sourceIndex = 0; replayItem = nil; paused = false
-        panel = .none; focus = "player"; osdGeneration += 1; connecting = true
+        panel = .none; focus = "player"; flashOSD(); connecting = true
     }
 
     // MARK: OSD
@@ -465,6 +482,7 @@ struct PlayerView: View {
             .background(.ultraThinMaterial.opacity(0.45))
             .background(.black.opacity(0.38))
             .overlay(alignment: .top) { Rectangle().fill(.white.opacity(0.22)).frame(height: 1) }
+            .padding(.bottom, 48)  // v23 不贴底，下方留白，第二行不被底边切
         }
     }
 
@@ -600,7 +618,7 @@ struct PlayerView: View {
                         }.frame(maxWidth: .infinity).padding(.horizontal, 22).padding(.vertical, 10).background(Color.black.opacity(0.45)).clipShape(RoundedRectangle(cornerRadius: 14))
                     }.buttonStyle(.card)
                 }
-                Text("默认=高清8081(AAC增益) · GOP快切8086备选 · 直连原始=4022")
+                Text("默认=GOP快切8086 · 高清8081备选 · 直连原始=4022")
                     .font(.callout.weight(.medium)).foregroundStyle(TVTheme.tertiary)
                 Divider().padding(.vertical, 8)
                 enhanceToggle("画质增强", "对比 · 饱和", $enhanceQuality)
@@ -666,6 +684,6 @@ struct PlayerView: View {
         let all = store.channels
         guard let i = all.firstIndex(where: { $0.name == channel.name }), !all.isEmpty else { return }
         channel = all[(i + delta + all.count) % all.count]
-        sourceIndex = 0; replayItem = nil; paused = false; osdPinned = false; stallCount = 0; connecting = true; bufferingStreak = 0; osdGeneration += 1
+        sourceIndex = 0; replayItem = nil; paused = false; osdPinned = false; stallCount = 0; connecting = true; bufferingStreak = 0; flashOSD()
     }
 }

@@ -15,21 +15,14 @@ final class ContentProvider: TVTopShelfContentProvider {
             // 图片 URL 仍带 30 秒桶，系统重拉时拿最新帧，过期前预览常驻。
             let item = TVTopShelfSectionedItem(identifier: ch.name)
             item.title = ch.name
-            item.expirationDate = Date().addingTimeInterval(1800)
+            item.expirationDate = Date().addingTimeInterval(21600)  // v23 6小时过期，预览常驻
             item.imageShape = .hdtv
             if let snap = ch.snapshot { item.setImageURL(snap, for: .screenScale1x); item.setImageURL(snap, for: .screenScale2x) }
             item.displayAction = TVTopShelfAction(url: URL(string: "telecomtv://channel/\(ch.name.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? ch.name)")!)
             item.playAction = item.displayAction
             return item
         }
-        // v21 深查：扩展保留但无预览。静态图在包内且 Info.plist TVTopShelfImage 正确，
-        // 动态条目一旦返回、图片却拉不到（扩展缺本地网络说明/8085慢），系统显示空白并
-        // 覆盖静态图。先探活首图，失败返回 nil 让系统回退静态 Top Shelf 图兜底。
-        if let first = channels.first?.snapshot {
-            var req = URLRequest(url: first); req.timeoutInterval = 4
-            let ok = (try? await URLSession.shared.data(for: req)).map { $0.0.count > 10000 } ?? false
-            if !ok { return nil }
-        } else { return nil }
+        // v23 永不返回 nil：动态条目常驻，图片拉不到系统保留旧图，不覆盖成空白
         let section = TVTopShelfItemCollection(items: items)
         section.title = "电信TV · 正在直播"
         // 动态预览：30分钟过期后系统重拉最新截图（TopShelf不支持视频，用实时抓帧近似）
@@ -49,7 +42,7 @@ final class ContentProvider: TVTopShelfContentProvider {
             } else if line.hasPrefix("http"), !name.isEmpty {
                 var snap: URL?
                 if let r = line.range(of: "/rtp/") {
-                    snap = URL(string: "http://192.168.6.2:8085/snap/rtp/" + String(line[r.upperBound...]) + "?t=\(Int(Date().timeIntervalSince1970 / 30))")
+                    snap = URL(string: "http://192.168.6.2:8085/snap/rtp/" + String(line[r.upperBound...]) + "")
                 }
                 result.append(Ch(name: name, snapshot: snap)); name = ""
                 if result.count >= 8 { break }

@@ -157,8 +157,9 @@ final class ChannelStore: ObservableObject {
                first.url.absoluteString.contains(":8081/") {
                 let gop = first.url.absoluteString.replacingOccurrences(of: ":8081/", with: ":8086/")
                 let direct = first.url.absoluteString.replacingOccurrences(of: ":8081/", with: ":4022/")
-                // v17 拿掉GOP默认：默认高清8081（AAC增益），GOP8086降为备选源手动切换
-                if let u = URL(string: gop) { chans[i].sources.append(Source(label: "GOP快切", url: u)) }
+                // v23 单播放器已证稳，GOP8086 回默认（关键帧缓存切台最快），
+                // 无首帧 2.5 秒自动降级 8081；8081 原默认降为备选保留。
+                if let u = URL(string: gop) { chans[i].sources.insert(Source(label: "GOP快切", url: u), at: 0) }
                 if let u = URL(string: direct) { chans[i].sources.append(Source(label: "直连原始", url: u)) }
             }
         }
@@ -349,7 +350,14 @@ struct ContentView: View {
                 }
             }
         }
-        .task { await store.load(); TVTopShelfContentProvider.topShelfContentDidChange(); openPending(); openLastChannel() }
+        .task { await store.load()
+            // TopShelf 刷新节流 30 分钟，防每次启动 churn 导致预览被系统撤下
+            let last = UserDefaults.standard.double(forKey: "topShelfRefresh")
+            if Date().timeIntervalSince1970 - last > 1800 {
+                UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "topShelfRefresh")
+                TVTopShelfContentProvider.topShelfContentDidChange()
+            }
+            openPending(); openLastChannel() }
         .task { // 首页截图每分钟更新最新帧，播放中不刷省资源
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 60_000_000_000)
