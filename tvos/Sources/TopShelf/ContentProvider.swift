@@ -15,7 +15,7 @@ final class ContentProvider: TVTopShelfContentProvider {
             // 图片 URL 仍带 30 秒桶，系统重拉时拿最新帧，过期前预览常驻。
             let item = TVTopShelfSectionedItem(identifier: ch.name)
             item.title = ch.name
-            item.expirationDate = Date().addingTimeInterval(21600)  // v23 6小时过期，预览常驻
+            item.expirationDate = Date().addingTimeInterval(1800)  // v24 30分钟过期：直播预览最长保留半小时，过期系统重拉最新帧
             item.imageShape = .hdtv
             if let snap = ch.snapshot { item.setImageURL(snap, for: .screenScale1x); item.setImageURL(snap, for: .screenScale2x) }
             item.displayAction = TVTopShelfAction(url: URL(string: "telecomtv://channel/\(ch.name.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? ch.name)")!)
@@ -42,7 +42,7 @@ final class ContentProvider: TVTopShelfContentProvider {
             } else if line.hasPrefix("http"), !name.isEmpty {
                 var snap: URL?
                 if let r = line.range(of: "/rtp/") {
-                    snap = URL(string: "http://192.168.6.2:8085/snap/rtp/" + String(line[r.upperBound...]) + "")
+                    snap = URL(string: "http://192.168.6.2:8085/snap/rtp/" + String(line[r.upperBound...]) + "?t=\(Int(Date().timeIntervalSince1970 / 300))")
                 }
                 result.append(Ch(name: name, snapshot: snap)); name = ""
                 if result.count >= 8 { break }
@@ -55,7 +55,7 @@ final class ContentProvider: TVTopShelfContentProvider {
         [("CCTV1","238.1.78.166:7200"),("CCTV2","238.1.78.235:7752"),
          ("CCTV3","238.1.78.170:7232"),("CCTV5","238.1.78.171:7240"),
          ("CCTV6","238.1.78.172:7248"),("CCTV8","238.1.78.173:7256")].map {
-            Ch(name: $0.0, snapshot: URL(string: "http://192.168.6.2:8085/snap/rtp/\($0.1)?t=\(Int(Date().timeIntervalSince1970 / 30))"))
+            Ch(name: $0.0, snapshot: URL(string: "http://192.168.6.2:8085/snap/rtp/\($0.1)?t=\(Int(Date().timeIntervalSince1970 / 300))"))
         }
     }
 }

@@ -1,10 +1,59 @@
 import SwiftUI
 import TVServices
+import UIKit
 
 @main
 struct TelecomTVApp: App {
-    init() { URLCache.shared = URLCache(memoryCapacity: 16<<20, diskCapacity: 32<<20) }
+    init() {
+        URLCache.shared = URLCache(memoryCapacity: 16<<20, diskCapacity: 32<<20)
+        CacheJanitor.shared.start()
+    }
     var body: some Scene { WindowGroup { ContentView() } }
+}
+
+
+// v24 主动自我清理：软件运行期间定时巡检，直播缓存最长保留 30 分钟。
+// 每 5 分钟检查一次：用量超上限一半提前清；满 30 分钟无条件清 URL 缓存
+// 与临时目录旧文件。清理只删可重下的数据（截图/台标/订阅响应），
+// 不动频道、节目单与播放器，播放中清理不影响已建立的直播流。
+// 收到系统内存警告立即清内存缓存，防长播内存堆积被系统终止。
+final class CacheJanitor {
+    static let shared = CacheJanitor()
+    private var timer: Timer?
+    private var lastFullClean = Date()
+    private init() {
+        NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification,
+                                               object: nil, queue: .main) { _ in
+            URLCache.shared.removeAllCachedResponses()
+        }
+    }
+    func start() {
+        guard timer == nil else { return }
+        lastFullClean = Date()
+        let t = Timer(timeInterval: 300, repeats: true) { [weak self] _ in self?.tick() }
+        t.tolerance = 30
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
+    }
+    private func tick() {
+        let cache = URLCache.shared
+        let overLimit = cache.currentMemoryUsage > (8 << 20) || cache.currentDiskUsage > (16 << 20)
+        let expired = Date().timeIntervalSince(lastFullClean) >= 1800
+        guard overLimit || expired else { return }
+        cache.removeAllCachedResponses()
+        Self.pruneTemporaryFiles(olderThan: 1800)
+        lastFullClean = Date()
+    }
+    private static func pruneTemporaryFiles(olderThan age: TimeInterval) {
+        let fm = FileManager.default
+        let cutoff = Date().addingTimeInterval(-age)
+        guard let items = try? fm.contentsOfDirectory(at: fm.temporaryDirectory,
+                                                      includingPropertiesForKeys: [.contentModificationDateKey]) else { return }
+        for item in items {
+            if let m = try? item.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+               m < cutoff { try? fm.removeItem(at: item) }
+        }
+    }
 }
 
 struct Source: Identifiable, Hashable {
