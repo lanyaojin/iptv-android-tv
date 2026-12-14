@@ -5,14 +5,14 @@ import VLCKitSPM
 // MARK: - 主题（tvOS HIG + Liquid Glass）
 // tvOS 默认字号 29pt、最小 23pt；SF Pro 系统字体，字重只用 medium/semibold/bold。
 // 字色：primary 纯白 / secondary 白 0.82 / tertiary 白 0.72（深色材质上保证对比度），
-// 墨绿为唯一强调色，红色只表“直播中”。材质统一 ultraThinMaterial + 黑色压暗层
+// 墨绿为唯一强调色，直播标记用低调灰绿不用大红。材质统一 ultraThinMaterial + 黑色压暗层
 // （clear 玻璃压亮画面时 HIG 建议约 35% 压暗；节目单按用户要求保持 90% 透明）。
 enum TVTheme {
     static let accent = Color(red: 0.08, green: 0.34, blue: 0.26)
     static let primary = Color.white
     static let secondary = Color.white.opacity(0.82)
     static let tertiary = Color.white.opacity(0.72)
-    static let live = Color.red
+    static let live = Color(red: 0.32, green: 0.42, blue: 0.40)  // v24 低调灰绿，弃鲜艳大红（GOP快切胶囊/直播标记）
 }
 
 final class VLCView: UIView {
