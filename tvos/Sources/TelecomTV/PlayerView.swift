@@ -616,7 +616,7 @@ struct PlayerView: View {
           }
           // 1.2.6 排版修复：内容收进安全区（旧版 ignoresSafeArea 贴边溢出、
           // 焦点框出界、右列贴边），背景单独全屏。
-          .padding(.horizontal, 56).padding(.vertical, 36)
+          .padding(.horizontal, 110).padding(.vertical, 64)  // 左右约5.7%屏宽、上下留足，明显内缩不贴边
           .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
