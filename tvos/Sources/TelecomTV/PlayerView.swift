@@ -522,12 +522,12 @@ struct PlayerView: View {
                             Text("\(list.count)").font(.callout.weight(.medium).monospacedDigit())
                                 .foregroundStyle(rowFG2("grp:\(name)"))
                         }
-                        .frame(maxWidth: .infinity).padding(.horizontal, 22).padding(.vertical, 10).background(rowBG("grp:\(name)")).clipShape(RoundedRectangle(cornerRadius: 14))
+                        .frame(maxWidth: .infinity).padding(.leading, 20).padding(.trailing, 24).padding(.vertical, 10).background(rowBG("grp:\(name)")).clipShape(RoundedRectangle(cornerRadius: 14))
                     }.buttonStyle(.card).focused($focus, equals: "grp:\(name)")
                 }
                 Spacer()
                 Text("Menu 关闭").font(.callout.weight(.medium)).foregroundStyle(TVTheme.tertiary).padding(.leading, 8)
-            }.padding(24).frame(width: 300)
+            }.padding(.horizontal,12).padding(.vertical,16).frame(width: 240)
             // 频道
             VStack(alignment: .leading, spacing: 12) {
                 Text(g).font(.title3.bold()).foregroundStyle(TVTheme.primary).padding(.horizontal,16).padding(.vertical,6).background(Color.black.opacity(0.5)).clipShape(Capsule())
@@ -536,19 +536,19 @@ struct PlayerView: View {
                         ForEach(chans) { ch in
                             Button { playLive(ch) } label: {
                                 HStack(spacing: 14) {
-                                    LogoView(logo: ch.logo, name: ch.name, w: 72, h: 42)
+                                    LogoView(logo: ch.logo, name: ch.name, w: 64, h: 38)
                                     Text(ch.name).font(.title3.weight(.semibold))
-                                        .foregroundStyle(rowFG("ch:\(ch.name)")).lineLimit(1)
+                                        .foregroundStyle(rowFG("ch:\(ch.name)")).lineLimit(1).fixedSize(horizontal: true, vertical: false)
                                     if ch.name == channel.name && replayItem == nil {
                                         Image(systemName: "play.fill").foregroundStyle(TVTheme.live)
                                     }
                                     Spacer()
-                                }.frame(maxWidth: .infinity).padding(.horizontal, 18).padding(.vertical, 8).background(rowBG("ch:\(ch.name)")).clipShape(RoundedRectangle(cornerRadius: 14))
+                                }.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.vertical, 8).background(rowBG("ch:\(ch.name)")).clipShape(RoundedRectangle(cornerRadius: 14))
                             }.buttonStyle(.card).focused($focus, equals: "ch:\(ch.name)")
                         }
                     }.padding(.horizontal, 14).padding(.vertical, 10)
                 }
-            }.padding(24).frame(width: 420)
+            }.padding(.horizontal,12).padding(.vertical,16).frame(width: 460)
             // 节目
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
@@ -590,6 +590,8 @@ struct PlayerView: View {
                                         Text(item.displayTime)
                                             .font(.callout.weight(.medium).monospacedDigit())
                                             .foregroundStyle(rowFG2("rp:\(item.id)"))
+                                            .lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                                            .frame(width: 252, alignment: .leading)
                                         Text(item.program).font(.title3.weight(.medium))
                                             .foregroundStyle(rowFG("rp:\(item.id)")).lineLimit(1)
                                         Spacer()
@@ -612,11 +614,11 @@ struct PlayerView: View {
                     }
                     }
                 }
-            }.padding(24).frame(maxWidth: .infinity)
+            }.padding(.horizontal,12).padding(.vertical,16).frame(maxWidth: .infinity)
           }
           // 1.2.6 排版修复：内容收进安全区（旧版 ignoresSafeArea 贴边溢出、
           // 焦点框出界、右列贴边），背景单独全屏。
-          .padding(.horizontal, 110).padding(.vertical, 64)  // 左右约5.7%屏宽、上下留足，明显内缩不贴边
+          .padding(.horizontal, 22).padding(.vertical, 13)  // 1.2.7 用户反馈1.2.6边距矫枉过正，改为其1/5
           .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
