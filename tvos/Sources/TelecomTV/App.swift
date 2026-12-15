@@ -13,7 +13,7 @@ struct TelecomTVApp: App {
 
 
 // 主动自我清理（v24 立、1.2.5 加强）：软件运行期间定时巡检。
-// 1.2.5 更积极：每 2 分钟检查一次（原 5 分钟）；用量超上限四分之一
+// 1.2.7 用户定巡检改回每 5 分钟（1.2.5 的 2 分钟太频繁）；用量超上限四分之一
 // 提前清（原一半）；满 15 分钟无条件清 URL 缓存与临时目录旧文件
 // （原 30 分钟）。清理只删可重下的数据（截图/台标/订阅响应），
 // 不动频道、节目单与播放器，播放中清理不影响已建立的直播流。
@@ -32,7 +32,7 @@ final class CacheJanitor {
     func start() {
         guard timer == nil else { return }
         lastFullClean = Date()
-        let t = Timer(timeInterval: 120, repeats: true) { [weak self] _ in self?.tick() }
+        let t = Timer(timeInterval: 300, repeats: true) { [weak self] _ in self?.tick() }
         t.tolerance = 15
         RunLoop.main.add(t, forMode: .common)
         timer = t
