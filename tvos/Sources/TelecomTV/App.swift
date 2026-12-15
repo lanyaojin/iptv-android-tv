@@ -304,11 +304,32 @@ struct LogoView: View {
                 .strokeBorder(.white.opacity(0.28), lineWidth: 1.5)
             if let logo, let u = URL(string: logo) {
                 AsyncImage(url: u) { img in img.resizable().scaledToFit().padding(8) }
-                placeholder: { Text(name).font(.system(size: 25, weight: .semibold)).foregroundStyle(.white).lineLimit(1) }
+                placeholder: { Text(name).font(.system(size: 25, weight: .semibold)).foregroundStyle(.white).lineLimit(1).minimumScaleFactor(0.45).padding(.horizontal, 6) }
             } else {
-                Text(name).font(.system(size: 25, weight: .semibold)).foregroundStyle(.white).lineLimit(1).padding(4)
+                Text(name).font(.system(size: 25, weight: .semibold)).foregroundStyle(.white).lineLimit(1).minimumScaleFactor(0.45).padding(.horizontal, 6)
             }
         }.frame(width: w, height: h)
+    }
+}
+
+
+// 1.2.7 分类标签两态：selected 深绿底白字常驻醒目；focused 放大+粗描边+阴影一眼可辨。
+// 旧版 .plain 样式焦点高亮把选中绿底冲成灰、未选中白底与焦点态无区别，逻辑反了。
+struct GroupChipStyle: ButtonStyle {
+    let selected: Bool
+    func makeBody(configuration: Configuration) -> some View {
+        let focused = configuration.isFocused
+        return configuration.label
+            .font(.title3.weight(.bold))
+            .foregroundStyle(selected ? .white : .black)
+            .padding(.vertical, 12).padding(.horizontal, 26)
+            .background(selected ? TVTheme.accent : Color.white.opacity(0.85))
+            .clipShape(Capsule())
+            .overlay(Capsule().strokeBorder(focused ? Color.black : Color.black.opacity(0.18),
+                                            lineWidth: focused ? 5 : 1.5))
+            .scaleEffect(focused ? 1.14 : 1.0)
+            .shadow(color: .black.opacity(focused ? 0.45 : 0.12), radius: focused ? 14 : 4, y: focused ? 6 : 2)
+            .animation(.easeOut(duration: 0.15), value: focused)
     }
 }
 
@@ -343,13 +364,9 @@ struct ContentView: View {
                         Text("电信TV").font(.system(size: 38, weight: .black)).foregroundStyle(.black)
                         ForEach(store.groups, id: \.0) { g, chans in
                             Button { selectedGroup = g } label: {
-                                Text("\(g) \(chans.count)").font(.title3.weight(.semibold)).padding(.horizontal, 8)
+                                Text("\(g) \(chans.count)")
                             }
-                            .buttonStyle(.plain).padding(.vertical, 12).padding(.horizontal, 22)
-                            .background((selectedGroup ?? store.groups.first?.0) == g
-                                        ? TVTheme.accent : Color.white.opacity(0.75))
-                            .foregroundStyle((selectedGroup ?? store.groups.first?.0) == g ? .white : .black)
-                            .clipShape(Capsule())
+                            .buttonStyle(GroupChipStyle(selected: (selectedGroup ?? store.groups.first?.0) == g))
                         }
                         Spacer()
                         Text(Date.now, format: .dateTime.hour().minute().second())
@@ -400,10 +417,10 @@ struct ContentView: View {
                                         }.frame(height: 168)
                                         HStack(alignment: .firstTextBaseline, spacing: 12) {
                                             Text(ch.name).font(.title3.weight(.semibold)).foregroundStyle(.black)
-                                                .lineLimit(2).minimumScaleFactor(0.7)
-                                                .fixedSize(horizontal: false, vertical: true)
+                                                .lineLimit(1).minimumScaleFactor(0.5)
+                                                .layoutPriority(1)
                                             Spacer()
-                                            Text("\(ch.sources.count)源").font(.callout.weight(.medium))
+                                            Text("\(ch.sources.count)源").font(.callout.weight(.medium)).fixedSize()
                                                 .foregroundStyle(.black.opacity(0.62))
                                         }.padding(.horizontal, 8)
                                         if let prog = store.currentProgram(for: ch) {
