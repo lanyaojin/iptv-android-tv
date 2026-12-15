@@ -158,10 +158,15 @@ final class ChannelStore: ObservableObject {
         replayIndex = Dictionary(grouping: replay) { Self.normalize($0.channel) }
             .mapValues { $0.sorted { ($0.start ?? .distantPast) < ($1.start ?? .distantPast) } }
         // 当前/下一节目只算一次，首页卡片渲染不再逐卡扫描回看表
+        // 1.2.5 EPG 日期校验：过期数据（服务端停更）不再冒充"正在播放"。
+        // 当前节目只认正在直播的；无直播信息时仅当最近一条是今天的才展示。
+        let todayStart = Calendar.current.startOfDay(for: Date())
         programCache = Dictionary(channels.map { ch in
             let items = replayIndex[Self.normalize(ch.name)] ?? []
-            return (ch.name, (items.first(where: \.isLive) ?? items.last(where: \.isPast),
-                              items.first { ($0.start ?? .distantPast) > Date() }))
+            let live = items.first(where: \.isLive)
+            let recentPast = items.last(where: \.isPast)
+            let cur = live ?? ((recentPast?.end ?? .distantPast) >= todayStart ? recentPast : nil)
+            return (ch.name, (cur, items.first { ($0.start ?? .distantPast) > Date() }))
         }, uniquingKeysWith: { a, _ in a })
     }
     func replay(for channel: Channel) -> [ReplayItem] {
@@ -188,10 +193,11 @@ final class ChannelStore: ObservableObject {
     }
     func loadOnce() async {
         loading = true
+        // 1.2.5 进入提速：先拉频道出界面/进上次频道，节目单大列表（5600+行）
+        // 后台再拉，不再阻塞首屏约 2 秒。
         async let aptv = fetch("http://192.168.6.2:8080/aptv.m3u")
         async let multi = fetch("http://192.168.6.2:8080/iptv.m3u")
-        async let tvod = fetch("http://192.168.6.2:8082/tvod/list")
-        let (a, m, t) = await (aptv, multi, tvod)
+        let (a, m) = await (aptv, multi)
         var chans = Self.parseChannels(a ?? "")
         // 多源：iptv.m3u 同名频道 HD/SD/4K 变体并入
         let variants = Dictionary(grouping: Self.parseChannels(m ?? ""), by: \.name)
@@ -213,15 +219,26 @@ final class ChannelStore: ObservableObject {
             }
         }
         channels = chans
-        replay = Self.parseReplay(t ?? "")
         rebuildIndexes()
         loading = false
-        if channels.isEmpty { error = "订阅加载失败，检查 PVE 8080 是否在线" }
+        if channels.isEmpty { error = "订阅加载失败，检查 PVE 8080 是否在线"; return }
+        // 节目单后台加载，到了再刷新索引（不阻塞进入）
+        if let t = await fetch("http://192.168.6.2:8082/tvod/list") {
+            replay = Self.parseReplay(t)
+            rebuildIndexes()
+        }
+    }
+    // 节目单数据最新日期（服务端停更时供界面提示过期）
+    var replayLatestDate: Date? { replay.compactMap(\.end).max() }
+    var replayIsStale: Bool {
+        guard let latest = replayLatestDate else { return false }
+        return latest < Calendar.current.startOfDay(for: Date())
     }
 
     func fetch(_ s: String) async -> String? {
         guard let u = URL(string: s) else { return nil }
         var req = URLRequest(url: u); req.timeoutInterval = 10
+        req.cachePolicy = .reloadIgnoringLocalCacheData  // 1.2.5 订阅/节目单永不吃本地缓存
         guard let (d, _) = try? await URLSession.shared.data(for: req) else { return nil }
         return String(decoding: d, as: UTF8.self)
     }
@@ -412,6 +429,10 @@ struct ContentView: View {
                 try? await Task.sleep(nanoseconds: 60_000_000_000)
                 if playing == nil { snapBucket = Int(Date().timeIntervalSince1970 / 60) }
             }
+        }
+        .onChange(of: store.channels.count) { _, n in
+            // 1.2.5 频道一到就进上次频道，不等节目单后台加载完
+            if n > 0 { openPending(); openLastChannel() }
         }
         .onOpenURL { url in
             // Top Shelf 点击频道直达直播

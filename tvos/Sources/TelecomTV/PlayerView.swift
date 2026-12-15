@@ -212,6 +212,12 @@ struct PlayerView: View {
         replayItem != nil ? "回看" : channel.sources[min(sourceIndex, channel.sources.count - 1)].label
     }
     var guideCh: Channel { guideChannel ?? channel }
+    // 1.2.5 面板对比度：弃语义色 .primary/.secondary（.card 按钮上渲染成黑字
+    // 压半透底，亮画面下糊）。未聚焦白字+深底，聚焦时卡片变亮则反黑字，
+    // 任何画面下都可读。
+    func rowBG(_ id: String) -> Color { focus == id ? Color.white.opacity(0.94) : Color.black.opacity(0.58) }
+    func rowFG(_ id: String) -> Color { focus == id ? .black : TVTheme.primary }
+    func rowFG2(_ id: String) -> Color { focus == id ? Color.black.opacity(0.62) : TVTheme.secondary }
 
     var body: some View {
         ZStack {
@@ -500,13 +506,13 @@ struct PlayerView: View {
                 ForEach(store.groups, id: \.0) { name, list in
                     Button { guideGroup = name; guideChannel = list.first } label: {
                         HStack(spacing: 12) {
-                            Text(name).font(.title3.weight(.semibold)).foregroundStyle(.primary)
+                            Text(name).font(.title3.weight(.semibold)).foregroundStyle(rowFG("grp:\(name)"))
                                 .lineLimit(1).fixedSize(horizontal: true, vertical: false)
                             Spacer(minLength: 8)
                             Text("\(list.count)").font(.callout.weight(.medium).monospacedDigit())
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(rowFG2("grp:\(name)"))
                         }
-                        .frame(maxWidth: .infinity).padding(.horizontal, 22).padding(.vertical, 8).background(Color.black.opacity(0.45)).clipShape(RoundedRectangle(cornerRadius: 14))
+                        .frame(maxWidth: .infinity).padding(.horizontal, 22).padding(.vertical, 8).background(rowBG("grp:\(name)")).clipShape(RoundedRectangle(cornerRadius: 14))
                     }.buttonStyle(.card).focused($focus, equals: "grp:\(name)")
                 }
                 Spacer()
@@ -522,12 +528,12 @@ struct PlayerView: View {
                                 HStack(spacing: 14) {
                                     LogoView(logo: ch.logo, name: ch.name, w: 72, h: 42)
                                     Text(ch.name).font(.title3.weight(.semibold))
-                                        .foregroundStyle(.primary).lineLimit(1)
+                                        .foregroundStyle(rowFG("ch:\(ch.name)")).lineLimit(1)
                                     if ch.name == channel.name && replayItem == nil {
                                         Image(systemName: "play.fill").foregroundStyle(TVTheme.live)
                                     }
                                     Spacer()
-                                }.frame(maxWidth: .infinity).padding(.horizontal, 18).padding(.vertical, 4).background(Color.black.opacity(0.45)).clipShape(RoundedRectangle(cornerRadius: 14))
+                                }.frame(maxWidth: .infinity).padding(.horizontal, 18).padding(.vertical, 4).background(rowBG("ch:\(ch.name)")).clipShape(RoundedRectangle(cornerRadius: 14))
                             }.buttonStyle(.card).focused($focus, equals: "ch:\(ch.name)")
                         }
                     }
@@ -544,10 +550,16 @@ struct PlayerView: View {
                     HStack(spacing: 14) {
                         Image(systemName: "dot.radiowaves.left.and.right").foregroundStyle(TVTheme.live)
                         Text("直播中\(store.currentProgram(for: guideCh).map { " · \($0.program)" } ?? "")")
-                            .font(.title3.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
+                            .font(.title3.weight(.semibold)).foregroundStyle(rowFG("live")).lineLimit(1)
                         Spacer()
-                    }.frame(maxWidth: .infinity).padding(.horizontal, 22).padding(.vertical, 8).background(Color.black.opacity(0.45)).clipShape(RoundedRectangle(cornerRadius: 14))
-                }.buttonStyle(.card)
+                    }.frame(maxWidth: .infinity).padding(.horizontal, 22).padding(.vertical, 8).background(rowBG("live")).clipShape(RoundedRectangle(cornerRadius: 14))
+                }.buttonStyle(.card).focused($focus, equals: "live")
+                if store.replayIsStale, let d = store.replayLatestDate {
+                    Text("节目单数据已过期（最新 \(ReplayItem.fmt1.string(from: d))），回看仍可播")
+                        .font(.callout.weight(.semibold)).foregroundStyle(.yellow)
+                        .padding(.horizontal, 16).padding(.vertical, 6)
+                        .background(Color.black.opacity(0.55)).clipShape(Capsule())
+                }
                 if items.isEmpty {
                     Text("该频道暂无回看节目")
                         .font(.body.weight(.medium)).foregroundStyle(TVTheme.secondary).padding(.top, 12)
@@ -566,19 +578,19 @@ struct PlayerView: View {
                                     HStack(spacing: 14) {
                                         Text(item.displayTime)
                                             .font(.callout.weight(.medium).monospacedDigit())
-                                            .foregroundStyle(.secondary)
+                                            .foregroundStyle(rowFG2("rp:\(item.id)"))
                                         Text(item.program).font(.title3.weight(.medium))
-                                            .foregroundStyle(.primary).lineLimit(1)
+                                            .foregroundStyle(rowFG("rp:\(item.id)")).lineLimit(1)
                                         Spacer()
                                         if item.isLive {
                                             Text("直播中").font(.callout.bold()).foregroundStyle(TVTheme.live)
                                         } else if !item.isPast {
-                                            Text("未播").font(.callout.weight(.medium)).foregroundStyle(.secondary)
+                                            Text("未播").font(.callout.weight(.medium)).foregroundStyle(rowFG2("rp:\(item.id)"))
                                         } else {
-                                            Text("回看").font(.callout.weight(.medium)).foregroundStyle(.secondary)
+                                            Text("回看").font(.callout.weight(.medium)).foregroundStyle(rowFG2("rp:\(item.id)"))
                                         }
-                                    }.frame(maxWidth: .infinity).padding(.horizontal, 22).padding(.vertical, 6).background(Color.black.opacity(0.45)).clipShape(RoundedRectangle(cornerRadius: 14))
-                                }.buttonStyle(.card)
+                                    }.frame(maxWidth: .infinity).padding(.horizontal, 22).padding(.vertical, 6).background(rowBG("rp:\(item.id)")).clipShape(RoundedRectangle(cornerRadius: 14))
+                                }.buttonStyle(.card).focused($focus, equals: "rp:\(item.id)")
                             }
                         }
                     }
@@ -610,13 +622,13 @@ struct PlayerView: View {
                         sourceIndex = i; replayItem = nil; panel = .none; focus = "player"
                     } label: {
                         HStack {
-                            Text(s.label).font(.title3.weight(.semibold)).foregroundStyle(.primary)
+                            Text(s.label).font(.title3.weight(.semibold)).foregroundStyle(rowFG("src:\(i)"))
                             if i == sourceIndex && replayItem == nil {
                                 Image(systemName: "checkmark.circle.fill").foregroundStyle(TVTheme.accent)
                             }
                             Spacer()
-                        }.frame(maxWidth: .infinity).padding(.horizontal, 22).padding(.vertical, 10).background(Color.black.opacity(0.45)).clipShape(RoundedRectangle(cornerRadius: 14))
-                    }.buttonStyle(.card)
+                        }.frame(maxWidth: .infinity).padding(.horizontal, 22).padding(.vertical, 10).background(rowBG("src:\(i)")).clipShape(RoundedRectangle(cornerRadius: 14))
+                    }.buttonStyle(.card).focused($focus, equals: "src:\(i)")
                 }
                 Text("默认=GOP快切8086 · 高清8081备选 · 直连原始=4022")
                     .font(.callout.weight(.medium)).foregroundStyle(TVTheme.tertiary)
@@ -636,16 +648,16 @@ struct PlayerView: View {
         } label: {
             HStack(spacing: 14) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(title).font(.title3.weight(.semibold)).foregroundStyle(.primary)
-                    Text(desc).font(.callout.weight(.medium)).foregroundStyle(.secondary)
+                    Text(title).font(.title3.weight(.semibold)).foregroundStyle(rowFG("tog:\(title)"))
+                    Text(desc).font(.callout.weight(.medium)).foregroundStyle(rowFG2("tog:\(title)"))
                 }
                 Spacer()
                 Text(binding.wrappedValue ? "开" : "关").font(.title3.weight(.semibold))
                     .padding(.horizontal, 18).padding(.vertical, 6)
                     .background(binding.wrappedValue ? TVTheme.accent : Color.white.opacity(0.25))
                     .foregroundStyle(TVTheme.primary).clipShape(Capsule())
-            }.frame(maxWidth: .infinity).padding(.horizontal, 22).padding(.vertical, 10).background(Color.black.opacity(0.45)).clipShape(RoundedRectangle(cornerRadius: 14))
-        }.buttonStyle(.card)
+            }.frame(maxWidth: .infinity).padding(.horizontal, 22).padding(.vertical, 10).background(rowBG("tog:\(title)")).clipShape(RoundedRectangle(cornerRadius: 14))
+        }.buttonStyle(.card).focused($focus, equals: "tog:\(title)")
     }
 
     var infoPanel: some View {

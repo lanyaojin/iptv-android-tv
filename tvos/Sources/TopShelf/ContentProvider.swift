@@ -1,5 +1,6 @@
 import TVServices
 import Foundation
+import UIKit
 
 final class ContentProvider: TVTopShelfContentProvider {
     override func loadTopShelfContent() async -> (any TVTopShelfContent)? {
@@ -8,31 +9,71 @@ final class ContentProvider: TVTopShelfContentProvider {
         if channels.count < 6 { for f in Self.fallback where seen.insert(f.name).inserted { channels.append(f) } }
         // CCTV1 当前节目截图作首项预览
         if let i = channels.firstIndex(where: { $0.name.hasPrefix("CCTV1") && !$0.name.contains("4K") }) { channels.insert(channels.remove(at: i), at: 0) }
-        let items: [TVTopShelfSectionedItem] = channels.prefix(8).map { ch in
-            // v20 深查：v19 的 60 秒 expirationDate 过短，系统过期即撤下预览且
-            // 重拉节流，表现为预览消失；分钟桶 identifier 每分钟换新又迫使图片
-            // 全量重下（8085 抓帧慢）。改稳定 identifier + 30 分钟过期，
-            // 图片 URL 仍带 30 秒桶，系统重拉时拿最新帧，过期前预览常驻。
+        let picked = Array(channels.prefix(8))
+        // 1.2.5 预览裁切修复：8085 截图 640×360 全帧，系统作背景填充裁切
+        // 成局部放大。扩展内把截图缩进留边画布（四周深色边距），裁切只吃
+        // 边距，完整画面可见；渲染失败回退远程 URL，不让预览空白。
+        let images = await Self.paddedImages(for: picked)
+        let items: [TVTopShelfSectionedItem] = picked.map { ch in
             let item = TVTopShelfSectionedItem(identifier: ch.name)
             item.title = ch.name
-            item.expirationDate = Date().addingTimeInterval(1800)  // v24 30分钟过期：直播预览最长保留半小时，过期系统重拉最新帧
+            item.expirationDate = Date().addingTimeInterval(1800)  // 30分钟过期，系统重拉最新帧
             item.imageShape = .hdtv
-            if let snap = ch.snapshot { item.setImageURL(snap, for: .screenScale1x); item.setImageURL(snap, for: .screenScale2x) }
+            if let local = images[ch.name] {
+                item.setImageURL(local, for: .screenScale1x); item.setImageURL(local, for: .screenScale2x)
+            } else if let snap = ch.snapshot {
+                item.setImageURL(snap, for: .screenScale1x); item.setImageURL(snap, for: .screenScale2x)
+            }
             item.displayAction = TVTopShelfAction(url: URL(string: "telecomtv://channel/\(ch.name.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? ch.name)")!)
             item.playAction = item.displayAction
             return item
         }
-        // v23 永不返回 nil：动态条目常驻，图片拉不到系统保留旧图，不覆盖成空白
+        // 永不返回 nil：动态条目常驻，图片拉不到系统保留旧图
         let section = TVTopShelfItemCollection(items: items)
         section.title = "电信TV · 正在直播"
-        // 动态预览：30分钟过期后系统重拉最新截图（TopShelf不支持视频，用实时抓帧近似）
         return TVTopShelfSectionedContent(sections: [section])
+    }
+
+    // 并行下载截图并渲染留边图到临时目录，返回 频道名 -> 本地文件 URL
+    static func paddedImages(for channels: [Ch]) async -> [String: URL] {
+        await withTaskGroup(of: (String, URL?).self) { group in
+            for ch in channels {
+                group.addTask {
+                    guard let snap = ch.snapshot else { return (ch.name, nil) }
+                    var req = URLRequest(url: snap); req.timeoutInterval = 5
+                    req.cachePolicy = .reloadIgnoringLocalCacheData
+                    guard let (data, _) = try? await URLSession.shared.data(for: req),
+                          let img = UIImage(data: data) else { return (ch.name, nil) }
+                    let canvas = CGSize(width: 1280, height: 720)
+                    let renderer = UIGraphicsImageRenderer(size: canvas)
+                    let out = renderer.image { ctx in
+                        UIColor(red: 0.05, green: 0.07, blue: 0.06, alpha: 1).setFill()
+                        ctx.fill(CGRect(origin: .zero, size: canvas))
+                        // 截图缩至画布 76% 宽居中偏上，四周留边抗系统裁切
+                        let w = canvas.width * 0.76
+                        let h = w * img.size.height / max(img.size.width, 1)
+                        let rect = CGRect(x: (canvas.width - w) / 2, y: (canvas.height - h) / 2 - 20,
+                                          width: w, height: h)
+                        img.draw(in: rect)
+                    }
+                    guard let jpg = out.jpegData(compressionQuality: 0.85) else { return (ch.name, nil) }
+                    let file = FileManager.default.temporaryDirectory
+                        .appendingPathComponent("topshelf-\(ch.name).jpg")
+                    do { try jpg.write(to: file, options: .atomic); return (ch.name, file) }
+                    catch { return (ch.name, nil) }
+                }
+            }
+            var result: [String: URL] = [:]
+            for await (name, url) in group { if let url { result[name] = url } }
+            return result
+        }
     }
 
     struct Ch { let name: String; let snapshot: URL? }
     static func fetchChannels() async -> [Ch] {
         var req = URLRequest(url: URL(string: "http://192.168.6.2:8080/aptv.m3u")!)
         req.timeoutInterval = 5
+        req.cachePolicy = .reloadIgnoringLocalCacheData
         guard let (d, _) = try? await URLSession.shared.data(for: req) else { return fallback }
         var result: [Ch] = []; var name = ""
         for raw in String(decoding: d, as: UTF8.self).split(separator: "\n") {
@@ -51,7 +92,6 @@ final class ContentProvider: TVTopShelfContentProvider {
         return result.isEmpty ? fallback : result
     }
     static var fallback: [Ch] {
-        // 订阅拉取失败时用已知央视截图兜底，避免预览空白
         [("CCTV1","238.1.78.166:7200"),("CCTV2","238.1.78.235:7752"),
          ("CCTV3","238.1.78.170:7232"),("CCTV5","238.1.78.171:7240"),
          ("CCTV6","238.1.78.172:7248"),("CCTV8","238.1.78.173:7256")].map {
