@@ -199,7 +199,10 @@ final class ChannelStore: ObservableObject {
         // 后台再拉，不再阻塞首屏约 2 秒。
         async let aptv = fetch("http://192.168.6.2:8080/aptv.m3u")
         async let multi = fetch("http://192.168.6.2:8080/iptv.m3u")
-        let (a, m) = await (aptv, multi)
+        // 1.2.7 恢复超高清：电信源无 CCTV8K，靠 1905 内网源补充。
+        // 此前 tvOS 版从未融合 1905（安卓版手动填过），故 CCTV8超高清一直缺失。
+        async let net = fetch("http://192.168.6.4:1905/interface.m3u")
+        let (a, m, n) = await (aptv, multi, net)
         var chans = Self.parseChannels(a ?? "")
         // 多源：iptv.m3u 同名频道 HD/SD/4K 变体并入
         let variants = Dictionary(grouping: Self.parseChannels(m ?? ""), by: \.name)
@@ -219,6 +222,13 @@ final class ChannelStore: ObservableObject {
                 if let u = URL(string: gop) { chans[i].sources.insert(Source(label: "GOP快切", url: u), at: 0) }
                 if let u = URL(string: direct) { chans[i].sources.append(Source(label: "直连原始", url: u)) }
             }
+        }
+        // 1905 只补电信没有的超高清频道（CCTV4K/CCTV8K超高清等），归央视组，
+        // 不整表融合避免同名异写重复台。1905 不在线时静默跳过，电信台不受影响。
+        let existing = Set(chans.map(\.name))
+        for c in Self.parseChannels(n ?? "") where c.name.contains("超高清") && !existing.contains(c.name) {
+            chans.append(Channel(name: c.name, group: "央视", logo: c.logo,
+                                 sources: c.sources.map { Source(label: "默认", url: $0.url) }))
         }
         channels = chans
         rebuildIndexes()
