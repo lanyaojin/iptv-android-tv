@@ -12,11 +12,13 @@ struct TelecomTVApp: App {
 }
 
 
-// v24 主动自我清理：软件运行期间定时巡检，直播缓存最长保留 30 分钟。
-// 每 5 分钟检查一次：用量超上限一半提前清；满 30 分钟无条件清 URL 缓存
-// 与临时目录旧文件。清理只删可重下的数据（截图/台标/订阅响应），
+// 主动自我清理（v24 立、1.2.5 加强）：软件运行期间定时巡检。
+// 1.2.5 更积极：每 2 分钟检查一次（原 5 分钟）；用量超上限四分之一
+// 提前清（原一半）；满 15 分钟无条件清 URL 缓存与临时目录旧文件
+// （原 30 分钟）。清理只删可重下的数据（截图/台标/订阅响应），
 // 不动频道、节目单与播放器，播放中清理不影响已建立的直播流。
 // 收到系统内存警告立即清内存缓存，防长播内存堆积被系统终止。
+// 界面不显示任何清理倒计时/计时提示（用户 2026-12-15 要求）。
 final class CacheJanitor {
     static let shared = CacheJanitor()
     private var timer: Timer?
@@ -30,18 +32,18 @@ final class CacheJanitor {
     func start() {
         guard timer == nil else { return }
         lastFullClean = Date()
-        let t = Timer(timeInterval: 300, repeats: true) { [weak self] _ in self?.tick() }
-        t.tolerance = 30
+        let t = Timer(timeInterval: 120, repeats: true) { [weak self] _ in self?.tick() }
+        t.tolerance = 15
         RunLoop.main.add(t, forMode: .common)
         timer = t
     }
     private func tick() {
         let cache = URLCache.shared
-        let overLimit = cache.currentMemoryUsage > (8 << 20) || cache.currentDiskUsage > (16 << 20)
-        let expired = Date().timeIntervalSince(lastFullClean) >= 1800
+        let overLimit = cache.currentMemoryUsage > (4 << 20) || cache.currentDiskUsage > (8 << 20)
+        let expired = Date().timeIntervalSince(lastFullClean) >= 900
         guard overLimit || expired else { return }
         cache.removeAllCachedResponses()
-        Self.pruneTemporaryFiles(olderThan: 1800)
+        Self.pruneTemporaryFiles(olderThan: 900)
         lastFullClean = Date()
     }
     private static func pruneTemporaryFiles(olderThan age: TimeInterval) {
