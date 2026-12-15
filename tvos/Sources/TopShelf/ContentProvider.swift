@@ -17,7 +17,7 @@ final class ContentProvider: TVTopShelfContentProvider {
         let items: [TVTopShelfSectionedItem] = picked.map { ch in
             let item = TVTopShelfSectionedItem(identifier: ch.name)
             item.title = ch.name
-            item.expirationDate = Date().addingTimeInterval(1800)  // 30分钟过期，系统重拉最新帧
+            item.expirationDate = Date().addingTimeInterval(900)  // 1.2.6 15分钟过期，系统更勤重拉新帧
             item.imageShape = .hdtv
             if let local = images[ch.name] {
                 item.setImageURL(local, for: .screenScale1x); item.setImageURL(local, for: .screenScale2x)
@@ -49,16 +49,19 @@ final class ContentProvider: TVTopShelfContentProvider {
                     let out = renderer.image { ctx in
                         UIColor(red: 0.05, green: 0.07, blue: 0.06, alpha: 1).setFill()
                         ctx.fill(CGRect(origin: .zero, size: canvas))
-                        // 截图缩至画布 76% 宽居中偏上，四周留边抗系统裁切
-                        let w = canvas.width * 0.76
+                        // 截图缩至画布 70% 宽居中偏上，四周留边抗系统裁切
+                        let w = canvas.width * 0.70
                         let h = w * img.size.height / max(img.size.width, 1)
                         let rect = CGRect(x: (canvas.width - w) / 2, y: (canvas.height - h) / 2 - 20,
                                           width: w, height: h)
                         img.draw(in: rect)
                     }
                     guard let jpg = out.jpegData(compressionQuality: 0.85) else { return (ch.name, nil) }
+                    // 1.2.6 强制刷新：文件名带时间戳唯一化。旧版固定文件名，
+                    // 系统按 URL 缓存旧图，装新版/重启仍显示旧放大画面。
+                    let stamp = Int(Date().timeIntervalSince1970)
                     let file = FileManager.default.temporaryDirectory
-                        .appendingPathComponent("topshelf-\(ch.name).jpg")
+                        .appendingPathComponent("topshelf-\(ch.name)-v126-\(stamp).jpg")
                     do { try jpg.write(to: file, options: .atomic); return (ch.name, file) }
                     catch { return (ch.name, nil) }
                 }

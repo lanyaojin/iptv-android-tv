@@ -419,10 +419,14 @@ struct ContentView: View {
             }
         }
         .task { await store.load()
-            // TopShelf 刷新节流 30 分钟，防每次启动 churn 导致预览被系统撤下
+            // 1.2.6 预览强制刷新：版本变化（刚装新版）立即通知系统重拉，
+            // 否则 10 分钟节流。旧版 30 分钟节流+固定图名，重启仍旧图。
+            let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
+            let lastVer = UserDefaults.standard.string(forKey: "topShelfVersion") ?? ""
             let last = UserDefaults.standard.double(forKey: "topShelfRefresh")
-            if Date().timeIntervalSince1970 - last > 1800 {
+            if ver != lastVer || Date().timeIntervalSince1970 - last > 600 {
                 UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "topShelfRefresh")
+                UserDefaults.standard.set(ver, forKey: "topShelfVersion")
                 TVTopShelfContentProvider.topShelfContentDidChange()
             }
             openPending(); openLastChannel() }
