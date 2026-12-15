@@ -327,8 +327,8 @@ struct LogoView: View {
 // 旧版 .plain 样式焦点高亮把选中绿底冲成灰、未选中白底与焦点态无区别，逻辑反了。
 struct GroupChipStyle: ButtonStyle {
     let selected: Bool
+    let focused: Bool
     func makeBody(configuration: Configuration) -> some View {
-        let focused = configuration.isFocused
         return configuration.label
             .font(.title3.weight(.bold))
             .foregroundStyle(selected ? .white : .black)
@@ -347,6 +347,7 @@ struct ContentView: View {
     @StateObject var store = ChannelStore()
     @State var playing: Channel?
     @State var selectedGroup: String?
+    @FocusState var focusedGroup: String?
     @AppStorage("lastChannel") var lastChannel = ""
     @State var pendingChannel = ""
     @State var didAutoOpen = false
@@ -376,7 +377,8 @@ struct ContentView: View {
                             Button { selectedGroup = g } label: {
                                 Text("\(g) \(chans.count)")
                             }
-                            .buttonStyle(GroupChipStyle(selected: (selectedGroup ?? store.groups.first?.0) == g))
+                            .buttonStyle(GroupChipStyle(selected: (selectedGroup ?? store.groups.first?.0) == g, focused: focusedGroup == g))
+                            .focused($focusedGroup, equals: g)
                         }
                         Spacer()
                         Text(Date.now, format: .dateTime.hour().minute().second())
