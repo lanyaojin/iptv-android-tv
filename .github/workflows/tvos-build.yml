@@ -11,7 +11,7 @@ jobs:
       - name: Install XcodeGen
         run: brew install xcodegen
       - name: Make TopShelf static poster
-        run: pip3 install --quiet pillow && python3 tvos/make_poster.py
+        run: pip3 install --quiet --break-system-packages pillow && python3 tvos/make_poster.py
       - name: Generate project
         run: cd tvos && xcodegen generate
       - name: Build unsigned
