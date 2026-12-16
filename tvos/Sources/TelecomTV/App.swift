@@ -488,58 +488,67 @@ struct ContentView: View {
                             ForEach(Array(currentChannels.enumerated()), id: \.element.id) { idx, ch in
                                 Button { playing = ch; lastChannel = ch.name; library.recordRecent(ch.name) } label: {
                                     VStack(alignment: .leading, spacing: 8) {
-                                        ZStack(alignment: .bottomLeading) {
-                                            RoundedRectangle(cornerRadius: 16)
-                                                .fill(Color(white: 0.30))
-                                                .overlay(RoundedRectangle(cornerRadius: 16)
-                                                    .strokeBorder(.white.opacity(0.35), lineWidth: 1))
-                                            if let snap = ch.snapshotURL(bucket: snapBucket) {
-                                                AsyncImage(url: snap) { phase in
-                                                    if let img = phase.image {
-                                                        img.resizable().scaledToFill()
-                                                    } else {
-                                                        LogoView(logo: ch.logo, name: ch.name, w: 210, h: 118)
-                                                            .frame(maxWidth: .infinity)
+                                        // 2.0.3 预览统一16:9等高：截图源图比例不一，
+                                        // 用GeometryReader定框+scaledToFill裁切，禁止原图尺寸撑高卡片
+                                        GeometryReader { geo in
+                                            ZStack(alignment: .topLeading) {
+                                                RoundedRectangle(cornerRadius: 16)
+                                                    .fill(Color(white: 0.30))
+                                                if let snap = ch.snapshotURL(bucket: snapBucket) {
+                                                    AsyncImage(url: snap) { phase in
+                                                        if let img = phase.image {
+                                                            img.resizable().scaledToFill()
+                                                                .frame(width: geo.size.width, height: geo.size.height)
+                                                                .clipped()
+                                                        } else {
+                                                            LogoView(logo: ch.logo, name: ch.name, w: 210, h: 118)
+                                                                .frame(width: geo.size.width, height: geo.size.height)
+                                                        }
                                                     }
+                                                } else {
+                                                    LogoView(logo: ch.logo, name: ch.name, w: 210, h: 118)
+                                                        .frame(width: geo.size.width, height: geo.size.height)
                                                 }
-                                                .clipped()
-                                                .clipShape(RoundedRectangle(cornerRadius: 16))
-                                            } else {
-                                                LogoView(logo: ch.logo, name: ch.name, w: 210, h: 118)
-                                                    .frame(maxWidth: .infinity)
-                                            }
-                                            HStack {
-                                                Text(String(format: "%03d", idx + 1))
-                                                    .font(.callout.bold().monospacedDigit())
-                                                    .padding(.horizontal, 10).padding(.vertical, 3)
-                                                    .background(.black.opacity(0.55)).foregroundStyle(.white)
-                                                    .clipShape(RoundedRectangle(cornerRadius: 8))
-                                                Spacer()
-                                                if ch.playable && !store.replay(for: ch).isEmpty {
-                                                    Text("可回看").font(.callout.bold())
+                                                HStack(alignment: .top, spacing: 8) {
+                                                    Text(String(format: "%03d", idx + 1))
+                                                        .font(.callout.bold().monospacedDigit())
                                                         .padding(.horizontal, 10).padding(.vertical, 3)
-                                                        .background(TVTheme.accent).foregroundStyle(.white)
+                                                        .background(.black.opacity(0.55)).foregroundStyle(.white)
                                                         .clipShape(RoundedRectangle(cornerRadius: 8))
-                                                }
-                                            }.padding(12)
+                                                    Spacer(minLength: 0)
+                                                    // 2.0.3 节目名放原可回看位置，可回看角标不再显示
+                                                    if let prog = store.currentProgram(for: ch)?.program, !prog.isEmpty {
+                                                        Text(prog).font(.callout.weight(.semibold))
+                                                            .lineLimit(1).truncationMode(.tail)
+                                                            .padding(.horizontal, 10).padding(.vertical, 3)
+                                                            .background(.black.opacity(0.55)).foregroundStyle(.white)
+                                                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                                                            .frame(maxWidth: geo.size.width * 0.68, alignment: .trailing)
+                                                    }
+                                                }.padding(12)
+                                            }
+                                            .frame(width: geo.size.width, height: geo.size.height)
+                                            .clipShape(RoundedRectangle(cornerRadius: 16))
+                                            .overlay(RoundedRectangle(cornerRadius: 16)
+                                                .strokeBorder(.white.opacity(0.35), lineWidth: 1))
                                         }.frame(maxWidth: .infinity).aspectRatio(16/9, contentMode: .fit)
-                                        // 1.2.9 卡片统一尺寸：台名行固定44、节目名行固定36预留占位，
-                                        // 无节目名留空不塌陷，所有卡片等高（168+10+44+10+36=268）
-                                        // 2.0.2 台名+当前节目一行，去多余行高
+                                        // 2.0.3 下行只显示台名+当前节目时段（节目名已在预览框内，不重复）；
+                                        // 台名降字号与汉字节目名比例协调
                                         HStack(alignment: .firstTextBaseline, spacing: 10) {
-                                            Text(ch.name).font(.title3.weight(.semibold)).foregroundStyle(.white)
+                                            Text(ch.name).font(.system(size: 28, weight: .semibold)).foregroundStyle(.white)
                                                 .lineLimit(1).fixedSize()
-                                            Text(store.currentProgram(for: ch)?.program ?? "")
-                                                .font(.callout.weight(.medium)).foregroundStyle(.white.opacity(0.85))
+                                            Text(store.currentProgram(for: ch)?.displayTime ?? "")
+                                                .font(.callout.weight(.medium).monospacedDigit()).foregroundStyle(.white.opacity(0.85))
                                                 .lineLimit(1).truncationMode(.tail)
                                             Spacer(minLength: 0)
                                             if library.isFavorite(ch.name) {
                                                 Image(systemName: "star.fill").foregroundStyle(.yellow)
                                             }
                                         }.padding(.horizontal, 8).frame(height: 40)
-                                        if let pr = store.currentProgram(for: ch)?.progress {
-                                            ProgressBar(value: pr).padding(.horizontal, 8)
-                                        }
+                                        // 进度条固定占位，无节目数据也等高
+                                        ProgressBar(value: store.currentProgram(for: ch)?.progress ?? 0)
+                                            .padding(.horizontal, 8)
+                                            .opacity(store.currentProgram(for: ch)?.progress == nil ? 0 : 1)
                                     }
                                 }.buttonStyle(ChannelCardStyle(focused: focusedCard == ch.name))
                                 .focused($focusedCard, equals: ch.name)
