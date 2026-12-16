@@ -26,7 +26,7 @@ final class ContentProvider: TVTopShelfContentProvider {
     // +「电信TV」大字 + 副标题，居中排布抗系统填充裁切。
     static func posterURL() -> URL? {
         let file = FileManager.default.temporaryDirectory
-            .appendingPathComponent("topshelf-poster-v129.jpg")
+            .appendingPathComponent("topshelf-poster-v200.jpg")
         if FileManager.default.fileExists(atPath: file.path) { return file }
         let canvas = CGSize(width: 1920, height: 720)
         let renderer = UIGraphicsImageRenderer(size: canvas)
@@ -59,7 +59,7 @@ final class ContentProvider: TVTopShelfContentProvider {
             let ts = title.size(withAttributes: titleAttrs)
             title.draw(at: CGPoint(x: cx - ts.width / 2, y: 370), withAttributes: titleAttrs)
             // 副标题
-            let sub = "正在直播 · 高清频道" as NSString
+            let sub = "正在直播 · 电信高清 + 1905" as NSString
             let subAttrs: [NSAttributedString.Key: Any] = [
                 .font: UIFont.systemFont(ofSize: 44, weight: .medium),
                 .foregroundColor: UIColor(white: 1, alpha: 0.72)]

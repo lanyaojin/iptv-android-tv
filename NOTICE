@@ -1,0 +1,25 @@
+电信TV tvOS 版 2.0.0 起移植/借鉴声明
+
+本项目 tvOS 电信TV 自 2.0.0 起移植/改写了以下开源项目的机制与代码思路，
+以 GNU General Public License v3.0 发布（全文见 LICENSE）：
+
+来源项目：bobsupra/NuvioTVOS（GPL-3.0）
+仓库：https://github.com/bobsupra/NuvioTVOS
+
+移植/改写清单（均按电信机顶盒源 + 1905 源直播场景改造）：
+- 频道归一化合并：Core/IPTV/IPTVChannelGrouping
+  → tvos/Sources/TelecomTV/Modules.swift（ChannelGrouping，加中文规则与电信权重）
+- EPG 刷新退避：Core/IPTV/IPTVGuideRefreshPolicy
+  → Modules.swift（GuideRefreshPolicy）+ App.swift 60s 时钟
+- 收藏/最近小模块 → Modules.swift（LibraryStore）
+- 设置注册表：其设置索引生成管线的缩小版 → Modules.swift（SettingsRegistry）
+- zap 横幅与连按选择先行：UI/IPTV/PlayerLiveZapBanner 及 zap 逻辑
+  → PlayerView.swift（zapBanner/flashZap，去防抖）
+- 频道行信息（当前节目/进度条/+N源徽标/收藏星）：UI/IPTV/IPTVLiveView
+  → App.swift 频道卡 + PlayerView.swift 三栏频道行
+- 玻璃分级防叠玻璃、焦点恢复、缓冲提示延迟上屏、display criteria 去重：
+  思路借鉴，代码自写，注释中已标注。
+
+未移植：插件生态、AIOStreams、追剧、点播、双引擎本体等与直播无关部分。
+
+IPA 分发附源码：https://github.com/lanyaojin/iptv-android-tv （tvos-trial 分支）

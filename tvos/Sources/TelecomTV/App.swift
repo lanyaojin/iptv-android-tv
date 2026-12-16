@@ -214,13 +214,16 @@ final class ChannelStore: ObservableObject {
         async let multi = fetch("http://192.168.6.2:8080/iptv.m3u")
         // 1.2.7 恢复超高清：电信源无 CCTV8K，靠 1905 内网源补充。
         // 此前 tvOS 版从未融合 1905（安卓版手动填过），故 CCTV8超高清一直缺失。
-        async let net = fetch("http://192.168.6.4:1905/interface.m3u")
+        let netURL = UserDefaults.standard.string(forKey: "net1905URL")
+            ?? "http://192.168.6.4:1905/interface.m3u"
+        async let net = fetch(netURL)
         let (a, m, n) = await (aptv, multi, net)
         var chans = Self.parseChannels(a ?? "")
-        // 多源：iptv.m3u 同名频道 HD/SD/4K 变体并入
-        let variants = Dictionary(grouping: Self.parseChannels(m ?? ""), by: \.name)
+        // 2.0 频道归一化合并（移植 Nuvio IPTVChannelGrouping，中文规则+电信权重）：
+        // iptv.m3u 变体按归一化 key 并入（CCTV-1/CCTV1HD 同 key，CCTV5+ 独立）。
+        let variants = Dictionary(grouping: Self.parseChannels(m ?? "")) { ChannelGrouping.key($0.name) }
         for i in chans.indices {
-            for v in variants[chans[i].name] ?? [] {
+            for v in variants[ChannelGrouping.key(chans[i].name)] ?? [] {
                 for s in v.sources where !chans[i].sources.contains(where: { $0.url == s.url }) {
                     chans[i].sources.append(Source(label: v.group.isEmpty ? "备源" : v.group, url: s.url))
                 }
@@ -236,21 +239,52 @@ final class ChannelStore: ObservableObject {
                 if let u = URL(string: direct) { chans[i].sources.append(Source(label: "直连原始", url: u)) }
             }
         }
-        // 1905 只补电信没有的超高清频道（CCTV4K/CCTV8K超高清等），归央视组，
-        // 不整表融合避免同名异写重复台。1905 不在线时静默跳过，电信台不受影响。
-        let existing = Set(chans.map(\.name))
-        for c in Self.parseChannels(n ?? "") where c.name.contains("超高清") && !existing.contains(c.name) {
-            chans.append(Channel(name: c.name, group: "央视", logo: c.logo,
-                                 sources: c.sources.map { Source(label: "默认", url: $0.url) }))
+        // 2.0 1905 归一化合并替代硬编码补台：同名台成真备源（标签 1905），
+        // 电信源权重优先（本地组播稳、GOP 快切，primary 不被 1905 顶掉）；
+        // 电信没有的台仅超高清/4K/8K 补入央视组，不整表融合防重复台。
+        // 1905 不在线时静默跳过，电信台不受影响。
+        var byKey: [String: Int] = [:]
+        for (i, c) in chans.enumerated() { byKey[ChannelGrouping.key(c.name)] = i }
+        for c in Self.parseChannels(n ?? "") {
+            if let i = byKey[ChannelGrouping.key(c.name)] {
+                for s in c.sources where !chans[i].sources.contains(where: { $0.url == s.url }) {
+                    chans[i].sources.append(Source(label: "1905", url: s.url))
+                }
+            } else if ChannelGrouping.quality(c.name) >= 4 {
+                byKey[ChannelGrouping.key(c.name)] = chans.count
+                chans.append(Channel(name: c.name, group: "央视", logo: c.logo,
+                                     sources: c.sources.map { Source(label: "1905", url: $0.url) }))
+            }
         }
         channels = chans
         rebuildIndexes()
         loading = false
         if channels.isEmpty { error = "订阅加载失败，检查 PVE 8080 是否在线"; return }
         // 节目单后台加载，到了再刷新索引（不阻塞进入）
+        await refreshGuide()
+        startGuideClock()
+    }
+    // 2.0 EPG 刷新退避（整搬 Nuvio IPTVGuideRefreshPolicy）：60s 时钟检查，
+    // 成功断粮前 2h 刷新钳制 [30分钟,12小时]，失败退避 2/5/15/30/60 分钟。
+    private var guidePolicy = GuideRefreshPolicy()
+    private var guideClock: Task<Void, Never>?
+    func refreshGuide() async {
         if let t = await fetch("http://192.168.6.2:8082/tvod/list") {
             replay = Self.parseReplay(t)
             rebuildIndexes()
+            guidePolicy.succeeded(latestEnd: replayLatestDate)
+        } else {
+            guidePolicy.failed()
+        }
+    }
+    func startGuideClock() {
+        guard guideClock == nil else { return }
+        guideClock = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 60_000_000_000)
+                guard let self, self.guidePolicy.due else { continue }
+                await self.refreshGuide()
+            }
         }
     }
     // 节目单数据最新日期（服务端停更时供界面提示过期）
@@ -317,11 +351,20 @@ final class ChannelStore: ObservableObject {
 
 struct LogoView: View {
     let logo: String?; let name: String; var w: CGFloat = 110; var h: CGFloat = 62
+    static let palette: [[Color]] = [
+        [Color(red: 0.20, green: 0.32, blue: 0.45), Color(red: 0.13, green: 0.22, blue: 0.32)],
+        [Color(red: 0.38, green: 0.26, blue: 0.45), Color(red: 0.26, green: 0.17, blue: 0.32)],
+        [Color(red: 0.48, green: 0.33, blue: 0.20), Color(red: 0.34, green: 0.22, blue: 0.13)],
+        [Color(red: 0.16, green: 0.40, blue: 0.32), Color(red: 0.10, green: 0.28, blue: 0.22)],
+        [Color(red: 0.25, green: 0.25, blue: 0.50), Color(red: 0.16, green: 0.16, blue: 0.36)],
+        [Color(red: 0.42, green: 0.20, blue: 0.24), Color(red: 0.30, green: 0.13, blue: 0.16)],
+    ]
     var body: some View {
         ZStack {
-            // 深色玻璃底：白色台标不再糊（Liquid Glass 深色材质+描边）
+            // 2.0 台标兜底 6 色品牌色底按台名 hash 取色（借鉴 Nuvio），
+            // 无台标的台也有辨识度；有台标时深底衬白标不糊。
             RoundedRectangle(cornerRadius: 12)
-                .fill(LinearGradient(colors: [Color(white: 0.34), Color(white: 0.20)],
+                .fill(LinearGradient(colors: Self.palette[abs(name.hashValue) % Self.palette.count],
                                      startPoint: .top, endPoint: .bottom))
             RoundedRectangle(cornerRadius: 12)
                 .strokeBorder(.white.opacity(0.28), lineWidth: 1.5)
@@ -336,23 +379,39 @@ struct LogoView: View {
 }
 
 
-// 1.2.7 分类标签两态：selected 深绿底白字常驻醒目；focused 放大+粗描边+阴影一眼可辨。
-// 旧版 .plain 样式焦点高亮把选中绿底冲成灰、未选中白底与焦点态无区别，逻辑反了。
+// 2.0 深色统一 chips：selected 墨绿底白字；focused 白描边不放大
+// （借鉴 Nuvio 焦点描边，放大是墙面跳动/裁切元凶）。
 struct GroupChipStyle: ButtonStyle {
     let selected: Bool
     let focused: Bool
     func makeBody(configuration: Configuration) -> some View {
         return configuration.label
             .font(.title3.weight(.bold))
-            .foregroundStyle(selected ? .white : .black)
+            .foregroundStyle(.white)
             .padding(.vertical, 12).padding(.horizontal, 26)
-            .background(selected ? TVTheme.accent : Color.white.opacity(0.85))
+            .background(selected ? TVTheme.accent : Color.white.opacity(0.14))
             .clipShape(Capsule())
-            .overlay(Capsule().strokeBorder(focused ? Color.black : Color.black.opacity(0.18),
-                                            lineWidth: focused ? 5 : 1.5))
-            .scaleEffect(focused ? 1.14 : 1.0)
-            .shadow(color: .black.opacity(focused ? 0.45 : 0.12), radius: focused ? 14 : 4, y: focused ? 6 : 2)
-            .animation(.easeOut(duration: 0.15), value: focused)
+            .overlay(Capsule().strokeBorder(focused ? Color.white : Color.white.opacity(0.18),
+                                            lineWidth: focused ? 4 : 1.5))
+            .shadow(color: .black.opacity(focused ? 0.5 : 0.15), radius: focused ? 14 : 4, y: focused ? 6 : 2)
+            .animation(TVTheme.focusAnim, value: focused)
+    }
+}
+
+// 2.0 频道卡焦点：不放大，白描边 5pt+阴影（替代系统 .card 放大）
+struct ChannelCardStyle: ButtonStyle {
+    let focused: Bool
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .padding(14)
+            .background(TVTheme.cardBG)
+            .clipShape(RoundedRectangle(cornerRadius: TVTheme.Radius.card + 6))
+            .overlay(RoundedRectangle(cornerRadius: TVTheme.Radius.card + 6)
+                .strokeBorder(focused ? Color.white : Color.white.opacity(0.10),
+                              lineWidth: focused ? 5 : 1))
+            .shadow(color: .black.opacity(focused ? 0.55 : 0.2), radius: focused ? 18 : 6, y: 6)
+            .scaleEffect(configuration.isPressed ? 0.985 : 1.0)
+            .animation(TVTheme.focusAnim, value: focused)
     }
 }
 
@@ -365,27 +424,30 @@ struct ContentView: View {
     @State var pendingChannel = ""
     @State var didAutoOpen = false
     @State var snapBucket = Int(Date().timeIntervalSince1970 / 60)
+    @StateObject var library = LibraryStore.shared
+    @FocusState var focusedCard: String?
 
     var body: some View {
         ZStack {
-            LinearGradient(colors: [Color(white: 0.88), Color(white: 0.74)],
+            // 2.0 全 App 深色统一（与面板/OSD 同语言，进出播放不闪眼）
+            LinearGradient(colors: [TVTheme.bg, TVTheme.bgDeep],
                            startPoint: .top, endPoint: .bottom).ignoresSafeArea()
             if store.loading {
                 VStack(spacing: 30) {
-                    Text("电信TV").font(.system(size: 90, weight: .black)).foregroundStyle(.black)
+                    Text("电信TV").font(.system(size: 90, weight: .black)).foregroundStyle(.white)
                     ProgressView().scaleEffect(1.6)
-                    Text("加载频道…").font(.title3.weight(.medium)).foregroundStyle(.black.opacity(0.62))
+                    Text("加载频道…").font(.title3.weight(.medium)).foregroundStyle(.white.opacity(0.62))
                 }
             } else if let e = store.error, store.channels.isEmpty {
                 VStack(spacing: 24) {
-                    Text(e).font(.title2).foregroundStyle(.black)
+                    Text(e).font(.title2).foregroundStyle(.white)
                     Button("重试") { Task { await store.load() } }
                 }
             } else {
                 VStack(spacing: 18) {
                     // 顶栏：分组 chips + 时钟（APTV 式）
                     HStack(spacing: 14) {
-                        Text("电信TV").font(.system(size: 38, weight: .black)).foregroundStyle(.black)
+                        Text("电信TV").font(.system(size: 38, weight: .black)).foregroundStyle(.white)
                         ForEach(store.groups, id: \.0) { g, chans in
                             Button { selectedGroup = g } label: {
                                 Text("\(g) \(chans.count)")
@@ -393,17 +455,24 @@ struct ContentView: View {
                             .buttonStyle(GroupChipStyle(selected: (selectedGroup ?? store.groups.first?.0) == g, focused: focusedGroup == g))
                             .focused($focusedGroup, equals: g)
                         }
+                        // 2.0 收藏/最近入口（借鉴 Nuvio）：常用台一键达；
+                        // 聚焦频道卡按 Play/Pause 键加/取消收藏。
+                        ForEach([("收藏", library.favorites.count), ("最近", library.recents.count)], id: \.0) { g, n in
+                            Button { selectedGroup = g } label: { Text("\(g) \(n)") }
+                                .buttonStyle(GroupChipStyle(selected: selectedGroup == g, focused: focusedGroup == g))
+                                .focused($focusedGroup, equals: g)
+                        }
                         Spacer()
                         Text(Date.now, format: .dateTime.hour().minute().second())
-                            .font(.title2.weight(.semibold).monospacedDigit()).foregroundStyle(.black)
+                            .font(.title2.weight(.semibold).monospacedDigit()).foregroundStyle(.white)
                             .padding(.vertical, 10).padding(.horizontal, 20)
-                            .background(.white.opacity(0.8)).clipShape(RoundedRectangle(cornerRadius: 14))
+                            .background(.white.opacity(0.14)).clipShape(RoundedRectangle(cornerRadius: 14))
                     }.padding(.horizontal, 48).padding(.top, 28)
                     // 预览卡片墙
                     ScrollView {
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: 300), spacing: 26)], spacing: 26) {
                             ForEach(Array(currentChannels.enumerated()), id: \.element.id) { idx, ch in
-                                Button { playing = ch; lastChannel = ch.name } label: {
+                                Button { playing = ch; lastChannel = ch.name; library.recordRecent(ch.name) } label: {
                                     VStack(alignment: .leading, spacing: 10) {
                                         ZStack(alignment: .bottomLeading) {
                                             RoundedRectangle(cornerRadius: 16)
@@ -443,20 +512,35 @@ struct ContentView: View {
                                         // 1.2.9 卡片统一尺寸：台名行固定44、节目名行固定36预留占位，
                                         // 无节目名留空不塌陷，所有卡片等高（168+10+44+10+36=268）
                                         HStack(alignment: .firstTextBaseline, spacing: 12) {
-                                            Text(ch.name).font(.title3.weight(.semibold)).foregroundStyle(.black)
+                                            Text(ch.name).font(.title3.weight(.semibold)).foregroundStyle(.white)
                                                 .lineLimit(1).minimumScaleFactor(0.5)
                                                 .layoutPriority(1)
                                             Spacer()
-                                            Text("\(ch.sources.count)源").font(.callout.weight(.medium)).fixedSize()
-                                                .foregroundStyle(.black.opacity(0.62))
+                                            if library.isFavorite(ch.name) {
+                                                Image(systemName: "star.fill").foregroundStyle(.yellow)
+                                            }
+                                            Text("+\(max(ch.sources.count - 1, 0))源").font(.callout.weight(.medium)).fixedSize()
+                                                .foregroundStyle(.white.opacity(0.62))
                                         }.padding(.horizontal, 8).frame(height: 44)
-                                        Text(store.currentProgram(for: ch)?.program ?? " ")
-                                            .font(.callout.weight(.medium)).foregroundStyle(.black.opacity(0.62))
-                                            .lineLimit(1).minimumScaleFactor(0.7)
-                                            .frame(maxWidth: .infinity, alignment: .leading)
-                                            .padding(.horizontal, 8).frame(height: 36)
-                                    }.frame(height: 268, alignment: .top)
-                                }.buttonStyle(.card)
+                                        // 2.0 卡片信息+2：当前节目+进度条+接下来节目（借鉴 Nuvio 频道行）
+                                        VStack(alignment: .leading, spacing: 4) {
+                                            Text(store.currentProgram(for: ch)?.program ?? " ")
+                                                .font(.callout.weight(.medium)).foregroundStyle(.white.opacity(0.85))
+                                                .lineLimit(1).minimumScaleFactor(0.7)
+                                            if let pr = store.currentProgram(for: ch)?.progress {
+                                                ProgressBar(value: pr)
+                                            } else {
+                                                ProgressBar(value: 0).opacity(0.25)
+                                            }
+                                            Text(store.nextProgram(for: ch).map { "接下来 \(ReplayItem.fmt2.string(from: $0.start ?? Date())) \($0.program)" } ?? " ")
+                                                .font(.caption.weight(.medium)).foregroundStyle(.white.opacity(0.55))
+                                                .lineLimit(1).minimumScaleFactor(0.7)
+                                        }
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .padding(.horizontal, 8).frame(height: 64)
+                                    }.frame(height: 296, alignment: .top)
+                                }.buttonStyle(ChannelCardStyle(focused: focusedCard == ch.name))
+                                .focused($focusedCard, equals: ch.name)
                             }
                         }.padding(.horizontal, 48).padding(.vertical, 20)
                     }
@@ -490,9 +574,12 @@ struct ContentView: View {
             pendingChannel = url.lastPathComponent.removingPercentEncoding ?? url.lastPathComponent
             openPending()
         }
+        .onPlayPauseCommand {
+            if playing == nil, let n = focusedCard { library.toggleFavorite(n) }
+        }
         .fullScreenCover(item: $playing) { ch in
             PlayerView(store: store, channel: ch, onExit: { playing = nil },
-                       onChannelChange: { lastChannel = $0.name })
+                       onChannelChange: { lastChannel = $0.name; library.recordRecent($0.name) })
         }
     }
     // 冷启动/被系统回收后重开：自动进上次频道直播（v7 只写 lastChannel 从不读）
@@ -511,6 +598,12 @@ struct ContentView: View {
         playing = ch; lastChannel = ch.name; pendingChannel = ""
     }
     var currentChannels: [Channel] {
+        if selectedGroup == "收藏" {
+            return library.favorites.compactMap { n in store.channels.first { $0.name == n } }
+        }
+        if selectedGroup == "最近" {
+            return library.recents.compactMap { n in store.channels.first { $0.name == n } }
+        }
         let g = selectedGroup ?? store.groups.first?.0
         return store.groups.first(where: { $0.0 == g })?.1 ?? store.channels
     }

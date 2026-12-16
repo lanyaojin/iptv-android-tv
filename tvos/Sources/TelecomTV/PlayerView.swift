@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import AVFoundation
 import VLCKitSPM
 
 // MARK: - 主题（tvOS HIG + Liquid Glass）
@@ -9,10 +10,21 @@ import VLCKitSPM
 // （clear 玻璃压亮画面时 HIG 建议约 35% 压暗；节目单按用户要求保持 90% 透明）。
 enum TVTheme {
     static let accent = Color(red: 0.08, green: 0.34, blue: 0.26)
+    static let accentBright = Color(red: 0.25, green: 0.78, blue: 0.58)
     static let primary = Color.white
     static let secondary = Color.white.opacity(0.82)
     static let tertiary = Color.white.opacity(0.72)
     static let live = Color(red: 0.32, green: 0.42, blue: 0.40)  // v24 低调灰绿，弃鲜艳大红（GOP快切胶囊/直播标记）
+    // 2.0 令牌层（思路借鉴 NuvioTVOS）：全 App 一套深色底/圆角/动效，
+    // 消除浅色墙+深色面板+OSD 三套视觉语言并存。
+    static let bg = Color(red: 0.07, green: 0.08, blue: 0.10)
+    static let bgDeep = Color(red: 0.04, green: 0.05, blue: 0.07)
+    static let cardBG = Color.white.opacity(0.07)
+    static let rowBGFlat = Color.white.opacity(0.07)       // 玻璃分级：行卡平填防叠玻璃
+    static let rowBGFlat2 = Color.white.opacity(0.18)
+    enum Radius { static let panel: CGFloat = 32; static let hud: CGFloat = 24
+                  static let card: CGFloat = 16; static let row: CGFloat = 14 }
+    static let focusAnim = Animation.easeOut(duration: 0.14)
 }
 
 final class VLCView: UIView {
@@ -31,6 +43,21 @@ final class VLCView: UIView {
     var player: VLCMediaPlayer { singlePlayer }
     var hasFirstFrame: Bool { player.isPlaying && player.videoSize.width > 0 }
     var onFirstFrame: ((URL) -> Void)?
+    // 2.0 display criteria 去重（借鉴 Nuvio）：同格式换台不重写 criteria，
+    // 减少 HDMI 重新协商黑闪；仅分辨率档变化时才更新。
+    private var lastCriteriaKey = ""
+    func applyCriteriaIfChanged(width: Int, height: Int) {
+        guard width > 0, height > 0 else { return }
+        let key = height >= 2160 ? "4k" : (height >= 720 ? "hd" : "sd")
+        guard key != lastCriteriaKey else { return }
+        lastCriteriaKey = key
+        DispatchQueue.main.async {
+            guard let win = UIApplication.shared.connectedScenes
+                .compactMap({ $0 as? UIWindowScene }).first?.windows.first else { return }
+            win.avDisplayManager.preferredDisplayCriteria =
+                AVDisplayCriteria(refreshRate: 50, formatDescription: nil)
+        }
+    }
     var onStalled: ((URL) -> Void)?
     var enhanceQuality = false
     var enhanceFrame = false
@@ -68,20 +95,15 @@ final class VLCView: UIView {
         let gen = playGeneration
         stallNotified = false
         isPausedByUser = false
-        // 快速连续切台只执行最后一次（v20 防抖 0.25→0.08 秒，缩短切台黑屏）。
-        pendingWork?.cancel()
+        // 2.0 连按选择先行（移植 Nuvio zap 逻辑）：去掉防抖等待，每按一次
+        // 立即步进、取消上一 tune、只认最后一次（generation 守卫）。
+        pendingWork?.cancel(); pendingWork = nil
         switchTimer?.invalidate(); switchTimer = nil
         watchdogTimer?.invalidate(); watchdogTimer = nil
-        let work = DispatchWorkItem { [weak self] in
-            guard let self, self.playGeneration == gen, self.targetURL == url else { return }
-            self.pendingWork = nil
-            // v20 不先 stop：直接换 media，旧帧保留到新流接管，缩短黑屏
-            self.singlePlayer.media = self.media(url)
-            self.singlePlayer.play()
-            self.startSwitchTimer(url, gen: gen)
-        }
-        pendingWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08, execute: work)
+        // 不先 stop：直接换 media，旧帧保留到新流接管，缩短黑屏
+        singlePlayer.media = media(url)
+        singlePlayer.play()
+        startSwitchTimer(url, gen: gen)
     }
     private func startSwitchTimer(_ url: URL, gen: Int) {
         var waited = 0.0
@@ -94,6 +116,7 @@ final class VLCView: UIView {
             if pl.isPlaying && pl.videoSize.width > 0 { firstFrameHits += 1 } else { firstFrameHits = 0 }
             if firstFrameHits >= 2 {
                 t.invalidate(); self.switchTimer = nil
+                self.applyCriteriaIfChanged(width: Int(pl.videoSize.width), height: Int(pl.videoSize.height))
                 self.onFirstFrame?(url)
                 self.startWatchdog(url, gen: gen)
                 return
@@ -199,6 +222,13 @@ struct PlayerView: View {
     @State var stallRetryTask: Task<Void, Never>?
     @State var seekHintTask: Task<Void, Never>?
     @State var osdHideTask: Task<Void, Never>?
+    @State var showZap = false
+    @State var zapTask: Task<Void, Never>?
+    @State var connectingSince = Date()
+    @State var connectingTick = 0
+    @State var sameSourceRetried = false
+    @State var settingsQuery = ""
+    @AppStorage("net1905URL") var net1905URL = "http://192.168.6.4:1905/interface.m3u"
     @StateObject var vlcHolder = VLCHolder()
     @AppStorage("enhanceQuality") var enhanceQuality = true
     @AppStorage("enhanceFrame") var enhanceFrame = true
@@ -216,15 +246,17 @@ struct PlayerView: View {
     // 压半透底，亮画面下糊）。未聚焦白字+深底，聚焦时卡片变亮则反黑字，
     // 任何画面下都可读。
     func rowBG(_ id: String) -> Color { focus == id ? Color.white.opacity(0.94) : Color.black.opacity(0.58) }
-    // 1.2.8 文字背景框玻璃化：约50%透明 ultraThinMaterial + 35%黑压暗，
-    // 透出直播画面同时保白字对比度；聚焦行白底黑字一眼可辨。
+    // 2.0 玻璃分级（借鉴 Nuvio onGlassPanel 防叠玻璃）：背景保留 90% 透明
+    // 玻璃，行卡改平填（白7%）不再套第二层材质，亮画面不再糊字；
+    // 聚焦行白底黑字保留（已验收好用）。
     @ViewBuilder func rowGlass(_ id: String) -> some View {
         if focus == id {
             Color.white.opacity(0.94)
         } else {
-            Rectangle().fill(.ultraThinMaterial).opacity(0.5)
-                .overlay(Color.black.opacity(0.35))
-                .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(.white.opacity(0.14), lineWidth: 1))
+            Color.black.opacity(0.42)
+                .overlay(TVTheme.rowBGFlat)
+                .overlay(RoundedRectangle(cornerRadius: TVTheme.Radius.row)
+                    .strokeBorder(.white.opacity(0.14), lineWidth: 1))
         }
     }
     func rowFG(_ id: String) -> Color { focus == id ? .black : TVTheme.primary }
@@ -241,8 +273,12 @@ struct PlayerView: View {
                     if let img = phase.image { img.resizable().scaledToFill() } else { Color.black }
                 }.ignoresSafeArea().overlay(Color.black.opacity(0.12).ignoresSafeArea())
             }
-            // 首帧未到：连接提示而非纯黑屏
-            if connecting && panel == .none {
+            // 2.0 zap 横幅（移植 Nuvio PlayerLiveZapBanner）：换台按键瞬间弹
+            // 目标台，停留 3.5s 淡出；底部 OSD 保留给 select 唤出。
+            if showZap && panel == .none && replayItem == nil { zapBanner }
+            // 首帧未到：连接提示而非纯黑屏。2.0 缓冲提示 1.25s 门槛
+            // （借鉴 Nuvio 分级延迟上屏），短暂抖动不弹提示打扰观看。
+            if connecting && panel == .none && Date().timeIntervalSince(connectingSince) > 1.25 {
                 VStack(spacing: 24) {
                     LogoView(logo: channel.logo, name: channel.name, w: 168, h: 96)
                     ProgressView().scaleEffect(1.4).tint(.white)
@@ -303,6 +339,8 @@ struct PlayerView: View {
                 case .down: switchChannel(1)
                 case .left:
                     guideGroup = channel.group; guideChannel = channel; panel = .guide
+                    // 焦点恢复（借鉴 Nuvio）：打开面板焦点落当前频道
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { focus = "ch:\(channel.name)" }
                 case .right: panel = .sources
                 @unknown default: break
                 }
@@ -333,17 +371,20 @@ struct PlayerView: View {
             }
         }
         .task {
+            var n = 0
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                n += 1
                 if vlcHolder.view.hasFirstFrame && connecting { connecting = false }
-                if (panel == .none && showOSD) || panel == .info { updateStats() }
+                if connecting { connectingTick += 1 }  // 驱动 1.25s 门槛到时上屏
+                if n % 4 == 0, (panel == .none && showOSD) || panel == .info { updateStats() }
             }
         }
         .onAppear {
             vlcHolder.view.enhanceQuality = enhanceQuality
             vlcHolder.view.enhanceFrame = enhanceFrame
             vlcHolder.view.onFirstFrame = { url in
-                DispatchQueue.main.async { guard url == currentURL else { return }; connecting = false; stallCount = 0; bufferingStreak = 0; lastFrameURL = channel.snapshotURL(bucket: Int(Date().timeIntervalSince1970 / 60)) }
+                DispatchQueue.main.async { guard url == currentURL else { return }; connecting = false; stallCount = 0; sameSourceRetried = false; bufferingStreak = 0; lastFrameURL = channel.snapshotURL(bucket: Int(Date().timeIntervalSince1970 / 60)); if showZap { flashZap() } }
             }
             vlcHolder.view.onStalled = { url in
                 DispatchQueue.main.async { guard url == currentURL else { return }; handleStall() }
@@ -404,6 +445,13 @@ struct PlayerView: View {
             return
         }
         connecting = !vlcHolder.view.hasFirstFrame  // 旧画面还在时不弹连接卡遮黑
+        // 2.0 同源先重试一次（借鉴 Nuvio）：组播瞬时抖动常见，
+        // 直接降级浪费 GOP 快切；重试仍败再走降级/备源。退避保留防打爆 PVE。
+        if replayItem == nil && !sameSourceRetried {
+            sameSourceRetried = true
+            vlcHolder.view.forceReplay(currentURL)
+            return
+        }
         if replayItem != nil {
             scheduleRetry(currentURL)  // 回看同样退避，防坏流紧循环重载
             return
@@ -538,7 +586,7 @@ struct PlayerView: View {
                 }
                 Spacer()
                 Text("Menu 关闭").font(.callout.weight(.medium)).foregroundStyle(TVTheme.tertiary).padding(.leading, 8)
-            }.padding(.horizontal,12).padding(.vertical,16).frame(width: 240)
+            }.padding(.horizontal,12).padding(.vertical,16).frame(width: 240).focusSection()
             // 频道
             VStack(alignment: .leading, spacing: 12) {
                 Text(g).font(.title3.bold()).foregroundStyle(TVTheme.primary).padding(.horizontal,16).padding(.vertical,6).background(Color.black.opacity(0.5)).clipShape(Capsule())
@@ -546,20 +594,43 @@ struct PlayerView: View {
                     LazyVStack(spacing: 10) {
                         ForEach(chans) { ch in
                             Button { playLive(ch) } label: {
+                                // 2.0 频道行当前节目副行+进度条（借鉴 Nuvio 频道行）：
+                                // 选台前知各台在播什么，少一次误切。行高约 92。
                                 HStack(spacing: 14) {
                                     LogoView(logo: ch.logo, name: ch.name, w: 64, h: 38)
-                                    Text(ch.name).font(.title3.weight(.semibold))
-                                        .foregroundStyle(rowFG("ch:\(ch.name)")).lineLimit(1).fixedSize(horizontal: true, vertical: false)
-                                    if ch.name == channel.name && replayItem == nil {
-                                        Image(systemName: "play.fill").foregroundStyle(TVTheme.live)
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        HStack(spacing: 8) {
+                                            Text(ch.name).font(.title3.weight(.semibold))
+                                                .foregroundStyle(rowFG("ch:\(ch.name)")).lineLimit(1)
+                                            if LibraryStore.shared.isFavorite(ch.name) {
+                                                Image(systemName: "star.fill").font(.caption).foregroundStyle(.yellow)
+                                            }
+                                            if ch.name == channel.name && replayItem == nil {
+                                                Image(systemName: "play.fill").foregroundStyle(TVTheme.accentBright)
+                                            }
+                                        }
+                                        if let cur = store.currentProgram(for: ch) {
+                                            Text(cur.program).font(.system(size: 19))
+                                                .foregroundStyle(rowFG2("ch:\(ch.name)")).lineLimit(1)
+                                            if let p = cur.progress { ProgressBar(value: p, height: 3) }
+                                        }
                                     }
                                     Spacer()
-                                }.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.vertical, 8).background(rowGlass("ch:\(ch.name)")).clipShape(RoundedRectangle(cornerRadius: 14))
+                                }.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.vertical, 10)
+                                .background(rowGlass("ch:\(ch.name)"))
+                                .overlay {
+                                    if ch.name == channel.name && replayItem == nil {
+                                        RoundedRectangle(cornerRadius: TVTheme.Radius.row)
+                                            .strokeBorder(TVTheme.accentBright.opacity(0.8), lineWidth: 1.5)
+                                    }
+                                }
+                                .clipShape(RoundedRectangle(cornerRadius: TVTheme.Radius.row))
                             }.buttonStyle(.card).focused($focus, equals: "ch:\(ch.name)")
+                                .id("ch:\(ch.name)")
                         }
                     }.padding(.horizontal, 14).padding(.vertical, 10)
                 }
-            }.padding(.horizontal,12).padding(.vertical,16).frame(width: 460)
+            }.padding(.horizontal,12).padding(.vertical,16).frame(width: 460).focusSection()
             // 节目
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
@@ -625,7 +696,7 @@ struct PlayerView: View {
                     }
                     }
                 }
-            }.padding(.horizontal,12).padding(.vertical,16).frame(maxWidth: .infinity)
+            }.padding(.horizontal,12).padding(.vertical,16).frame(maxWidth: .infinity).focusSection()
           }
           // 1.2.6 排版修复：内容收进安全区（旧版 ignoresSafeArea 贴边溢出、
           // 焦点框出界、右列贴边），背景单独全屏。
@@ -667,8 +738,39 @@ struct PlayerView: View {
                 Text("默认=GOP快切8086 · 高清8081备选 · 直连原始=4022")
                     .font(.callout.weight(.medium)).foregroundStyle(TVTheme.tertiary)
                 Divider().padding(.vertical, 8)
-                enhanceToggle("画质增强", "对比 · 饱和", $enhanceQuality)
-                enhanceToggle("帧率增强", "去隔行", $enhanceFrame)
+                // 2.0 设置注册表（Nuvio 设置索引缩小版）：声明式条目+关键词搜索
+                TextField("搜索设置", text: $settingsQuery)
+                    .font(.title3).padding(.horizontal, 20).padding(.vertical, 10)
+                    .background(Color.black.opacity(0.45))
+                    .clipShape(RoundedRectangle(cornerRadius: TVTheme.Radius.row))
+                ForEach(SettingsRegistry.search(settingsQuery)) { item in
+                    switch item.id {
+                    case "enhanceQuality": enhanceToggle(item.title, item.desc, $enhanceQuality)
+                    case "enhanceFrame": enhanceToggle(item.title, item.desc, $enhanceFrame)
+                    default:
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text(item.title).font(.title3.weight(.semibold)).foregroundStyle(TVTheme.primary)
+                            HStack(spacing: 18) {
+                                if let qr = QRCode.image(net1905URL) {
+                                    qr.interpolation(.none).resizable().frame(width: 120, height: 120)
+                                        .padding(8).background(.white)
+                                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                                }
+                                VStack(alignment: .leading, spacing: 8) {
+                                    Text("扫码查看/复制当前地址，或下方手动修改，重启生效")
+                                        .font(.callout).foregroundStyle(TVTheme.secondary)
+                                    Text(net1905URL).font(.caption.monospaced())
+                                        .foregroundStyle(TVTheme.tertiary).lineLimit(2)
+                                }
+                            }
+                            TextField("1905 源地址", text: $net1905URL)
+                                .font(.callout.monospaced()).padding(.horizontal, 16).padding(.vertical, 8)
+                                .background(Color.black.opacity(0.45))
+                                .clipShape(RoundedRectangle(cornerRadius: TVTheme.Radius.row))
+                        }.padding(18).background(Color.black.opacity(0.42))
+                        .clipShape(RoundedRectangle(cornerRadius: TVTheme.Radius.row))
+                    }
+                }
             }
         }
     }
@@ -726,10 +828,60 @@ struct PlayerView: View {
             .compactMap { $0.sources.first?.url }.filter { $0.absoluteString.contains(":8086/") }  // 只预热GOP，网络源预热无收益
         vlcHolder.view.preload(urls)
     }
+    // zap 横幅：顶部居中最大宽 680、圆角 24、黑45%+玻璃（Nuvio 数值）
+    var zapBanner: some View {
+        VStack {
+            HStack(spacing: 18) {
+                LogoView(logo: channel.logo, name: channel.name, w: 96, h: 64)
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 14) {
+                        Text(channel.name).font(.system(size: 30, weight: .bold))
+                            .foregroundStyle(TVTheme.primary).lineLimit(1)
+                        Text(sourceLabel).font(.callout.bold()).foregroundStyle(.white)
+                            .padding(.horizontal, 12).padding(.vertical, 4)
+                            .background(TVTheme.accent).clipShape(Capsule())
+                        if LibraryStore.shared.isFavorite(channel.name) {
+                            Image(systemName: "star.fill").foregroundStyle(.yellow)
+                        }
+                    }
+                    if let cur = store.currentProgram(for: channel) {
+                        Text("\(cur.program)  \(cur.timeRange)")
+                            .font(.system(size: 22, weight: .medium))
+                            .foregroundStyle(TVTheme.secondary).lineLimit(1)
+                        if let p = cur.progress { ProgressBar(value: p).frame(width: 340) }
+                    }
+                    if let nxt = store.nextProgram(for: channel) {
+                        Text("接下来 \(nxt.program) \(ReplayItem.fmt2.string(from: nxt.start ?? Date()))")
+                            .font(.system(size: 19)).foregroundStyle(TVTheme.tertiary).lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(24).frame(maxWidth: 680)
+            .background(.ultraThinMaterial.opacity(0.55))
+            .background(.black.opacity(0.45))
+            .clipShape(RoundedRectangle(cornerRadius: TVTheme.Radius.hud))
+            .overlay(RoundedRectangle(cornerRadius: TVTheme.Radius.hud)
+                .strokeBorder(.white.opacity(0.20), lineWidth: 1))
+            Spacer()
+        }.padding(.top, 44)
+        .transition(.opacity)
+    }
+    func flashZap() {
+        withAnimation(.easeOut(duration: 0.18)) { showZap = true }
+        zapTask?.cancel()
+        zapTask = Task {
+            try? await Task.sleep(nanoseconds: 3_500_000_000)
+            if !Task.isCancelled { withAnimation(.easeOut(duration: 0.25)) { showZap = false } }
+        }
+    }
     func switchChannel(_ delta: Int) {
         let all = store.channels
         guard let i = all.firstIndex(where: { $0.name == channel.name }), !all.isEmpty else { return }
         channel = all[(i + delta + all.count) % all.count]
-        sourceIndex = 0; replayItem = nil; paused = false; osdPinned = false; stallCount = 0; connecting = true; bufferingStreak = 0; flashOSD()
+        sourceIndex = 0; replayItem = nil; paused = false; osdPinned = false
+        stallCount = 0; sameSourceRetried = false; connecting = true
+        connectingSince = Date(); bufferingStreak = 0
+        flashZap()  // 按键瞬间反馈目标台，不等首帧/OSD
     }
 }
