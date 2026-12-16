@@ -232,9 +232,6 @@ struct PlayerView: View {
     @State var connectingSince = Date()
     @State var connectingTick = 0
     @State var sameSourceRetried = false
-    @State var settingsQuery = ""
-    @State var showAdvanced = false
-    @AppStorage("net1905URL") var net1905URL = "http://192.168.6.4:1905/interface.m3u"
     @StateObject var vlcHolder = VLCHolder()
     @AppStorage("enhanceQuality") var enhanceQuality = true
     @AppStorage("enhanceFrame") var enhanceFrame = true
@@ -590,7 +587,6 @@ struct PlayerView: View {
                     }.buttonStyle(RowButtonStyle()).focused($focus, equals: "grp:\(name)")
                 }
                 Spacer()
-                Text("Menu 关闭").font(.callout.weight(.medium)).foregroundStyle(TVTheme.tertiary).padding(.leading, 8)
             }.padding(16).frame(width: 264).frame(maxHeight: .infinity, alignment: .top).background(Color.black.opacity(0.80)).clipShape(RoundedRectangle(cornerRadius: 24)).focusSection()
             // 频道
             VStack(alignment: .leading, spacing: 12) {
@@ -722,7 +718,6 @@ struct PlayerView: View {
                     VStack(alignment: .leading, spacing: 14) { content() }
                         .padding(.horizontal, 4).padding(.vertical, 8)
                 }
-                Text("Menu 关闭").font(.callout.weight(.medium)).foregroundStyle(TVTheme.tertiary).padding(.leading, 8)
             }
             .padding(24).frame(width: 580).frame(maxHeight: .infinity)
             .background(.ultraThinMaterial.opacity(0.45)).background(.black.opacity(0.55))
@@ -750,50 +745,9 @@ struct PlayerView: View {
                 Text("默认=GOP快切8086 · 高清8081备选 · 直连原始=4022")
                     .font(.callout.weight(.medium)).foregroundStyle(TVTheme.tertiary)
                 Divider().padding(.vertical, 8)
-                // 2.0 设置注册表（Nuvio 设置索引缩小版）：声明式条目+关键词搜索
-                TextField("搜索设置", text: $settingsQuery)
-                    .font(.title3).padding(.horizontal, 20).padding(.vertical, 10)
-                    .background(Color.black.opacity(0.45))
-                    .clipShape(RoundedRectangle(cornerRadius: TVTheme.Radius.row))
-                ForEach(SettingsRegistry.search(settingsQuery).filter { $0.id != "net1905" || showAdvanced || !settingsQuery.isEmpty }) { item in
-                    switch item.id {
-                    case "enhanceQuality": enhanceToggle(item.title, item.desc, $enhanceQuality)
-                    case "enhanceFrame": enhanceToggle(item.title, item.desc, $enhanceFrame)
-                    default:
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text(item.title).font(.title3.weight(.semibold)).foregroundStyle(TVTheme.primary)
-                            HStack(spacing: 18) {
-                                if let qr = QRCode.image(net1905URL) {
-                                    qr.interpolation(.none).resizable().frame(width: 120, height: 120)
-                                        .padding(8).background(.white)
-                                        .clipShape(RoundedRectangle(cornerRadius: 10))
-                                }
-                                VStack(alignment: .leading, spacing: 8) {
-                                    Text("扫码查看/复制当前地址，或下方手动修改，重启生效")
-                                        .font(.callout).foregroundStyle(TVTheme.secondary)
-                                    Text(net1905URL).font(.caption.monospaced())
-                                        .foregroundStyle(TVTheme.tertiary).lineLimit(2)
-                                }
-                            }
-                            TextField("1905 源地址", text: $net1905URL)
-                                .font(.callout.monospaced()).padding(.horizontal, 16).padding(.vertical, 8)
-                                .background(Color.black.opacity(0.45))
-                                .clipShape(RoundedRectangle(cornerRadius: TVTheme.Radius.row))
-                        }.padding(18).background(Color.black.opacity(0.42))
-                        .clipShape(RoundedRectangle(cornerRadius: TVTheme.Radius.row))
-                    }
-                }
-                if settingsQuery.isEmpty {
-                    Button { showAdvanced.toggle() } label: {
-                        HStack {
-                            Text("高级设置").font(.title3.weight(.semibold)).foregroundStyle(rowFG("adv"))
-                            Spacer()
-                            Image(systemName: showAdvanced ? "chevron.up" : "chevron.down")
-                                .foregroundStyle(rowFG2("adv"))
-                        }.frame(maxWidth: .infinity).padding(.horizontal, 22).padding(.vertical, 10)
-                        .background(rowBG("adv")).clipShape(RoundedRectangle(cornerRadius: 14))
-                    }.buttonStyle(RowButtonStyle()).focused($focus, equals: "adv")
-                }
+                // 2.0.2 精简：高级设置/1905源/二维码全部去掉，只留画质/帧率增强
+                enhanceToggle("画质增强", "对比 · 饱和", $enhanceQuality)
+                enhanceToggle("帧率增强", "去隔行", $enhanceFrame)
             }
         }
     }

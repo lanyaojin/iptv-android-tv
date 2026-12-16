@@ -387,7 +387,7 @@ struct GroupChipStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         return configuration.label
             .foregroundStyle(.white)
-            .frame(width: 118, height: 76)
+            .frame(width: 176, height: 64)
             .background(selected ? TVTheme.accent : Color.white.opacity(0.14))
             .clipShape(Capsule())
             .overlay(Capsule().strokeBorder(focused ? Color.white : Color.white.opacity(0.18),
@@ -449,9 +449,9 @@ struct ContentView: View {
                         Text("电信TV").font(.system(size: 34, weight: .black)).fixedSize().foregroundStyle(.white)
                         ForEach(store.groups, id: \.0) { g, chans in
                             Button { selectedGroup = g } label: {
-                                VStack(spacing: 2) {
+                                HStack(spacing: 10) {
                                     Text(g).font(.title3.weight(.bold)).lineLimit(1)
-                                    Text("\(chans.count)").font(.callout.weight(.semibold).monospacedDigit())
+                                    Text("\(chans.count)").font(.title3.weight(.semibold).monospacedDigit())
                                         .foregroundStyle(.white.opacity(0.75))
                                 }
                             }
@@ -462,9 +462,9 @@ struct ContentView: View {
                         // 聚焦频道卡按 Play/Pause 键加/取消收藏。
                         ForEach([("收藏", library.favorites.count), ("最近", library.recents.count)], id: \.0) { g, n in
                             Button { selectedGroup = g } label: {
-                                VStack(spacing: 2) {
+                                HStack(spacing: 10) {
                                     Text(g).font(.title3.weight(.bold)).lineLimit(1)
-                                    Text("\(n)").font(.callout.weight(.semibold).monospacedDigit())
+                                    Text("\(n)").font(.title3.weight(.semibold).monospacedDigit())
                                         .foregroundStyle(.white.opacity(0.75))
                                 }
                             }
@@ -475,7 +475,7 @@ struct ContentView: View {
                         Text(Date.now, format: .dateTime.hour(.twoDigits(amPM: .omitted)).minute())
                             .font(.title2.weight(.semibold).monospacedDigit()).foregroundStyle(.white)
                             .lineLimit(1).fixedSize()
-                            .frame(width: 118, height: 76)
+                            .frame(width: 156, height: 64)
                             .background(.white.opacity(0.14)).clipShape(RoundedRectangle(cornerRadius: 14))
                     }.padding(.horizontal, 40).padding(.top, 24)
                     // 预览卡片墙
@@ -498,7 +498,7 @@ struct ContentView: View {
                                                             .frame(maxWidth: .infinity)
                                                     }
                                                 }
-                                                .frame(height: 142).clipped()
+                                                .clipped()
                                                 .clipShape(RoundedRectangle(cornerRadius: 16))
                                             } else {
                                                 LogoView(logo: ch.logo, name: ch.name, w: 210, h: 118)
@@ -518,32 +518,25 @@ struct ContentView: View {
                                                         .clipShape(RoundedRectangle(cornerRadius: 8))
                                                 }
                                             }.padding(12)
-                                        }.frame(maxWidth: .infinity).frame(height: 142)
+                                        }.frame(maxWidth: .infinity).aspectRatio(16/9, contentMode: .fit)
                                         // 1.2.9 卡片统一尺寸：台名行固定44、节目名行固定36预留占位，
                                         // 无节目名留空不塌陷，所有卡片等高（168+10+44+10+36=268）
-                                        HStack(alignment: .firstTextBaseline, spacing: 12) {
+                                        // 2.0.2 台名+当前节目一行，去多余行高
+                                        HStack(alignment: .firstTextBaseline, spacing: 10) {
                                             Text(ch.name).font(.title3.weight(.semibold)).foregroundStyle(.white)
-                                                .lineLimit(1).minimumScaleFactor(0.5)
-                                                .layoutPriority(1)
-                                            Spacer()
+                                                .lineLimit(1).fixedSize()
+                                            Text(store.currentProgram(for: ch)?.program ?? "")
+                                                .font(.callout.weight(.medium)).foregroundStyle(.white.opacity(0.85))
+                                                .lineLimit(1).truncationMode(.tail)
+                                            Spacer(minLength: 0)
                                             if library.isFavorite(ch.name) {
                                                 Image(systemName: "star.fill").foregroundStyle(.yellow)
                                             }
-                                        }.padding(.horizontal, 8).frame(height: 36)
-                                        // 2.0 卡片信息+2：当前节目+进度条+接下来节目（借鉴 Nuvio 频道行）
-                                        VStack(alignment: .leading, spacing: 4) {
-                                            Text(store.currentProgram(for: ch)?.program ?? " ")
-                                                .font(.callout.weight(.medium)).foregroundStyle(.white.opacity(0.85))
-                                                .lineLimit(1).minimumScaleFactor(0.7)
-                                            if let pr = store.currentProgram(for: ch)?.progress {
-                                                ProgressBar(value: pr)
-                                            } else {
-                                                ProgressBar(value: 0).opacity(0.25)
-                                            }
+                                        }.padding(.horizontal, 8).frame(height: 40)
+                                        if let pr = store.currentProgram(for: ch)?.progress {
+                                            ProgressBar(value: pr).padding(.horizontal, 8)
                                         }
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                        .padding(.horizontal, 8).frame(height: 44)
-                                    }.frame(height: 238, alignment: .top)
+                                    }
                                 }.buttonStyle(ChannelCardStyle(focused: focusedCard == ch.name))
                                 .focused($focusedCard, equals: ch.name)
                             }
