@@ -55,7 +55,7 @@ final class VLCView: UIView {
             guard let win = UIApplication.shared.connectedScenes
                 .compactMap({ $0 as? UIWindowScene }).first?.windows.first else { return }
             win.avDisplayManager.preferredDisplayCriteria =
-                AVDisplayCriteria(videoDynamicRange: .standard, refreshRate: 50)
+                AVDisplayCriteria(refreshRate: 50, videoDynamicRange: .standard)
         }
     }
     var onStalled: ((URL) -> Void)?
