@@ -1,7 +1,5 @@
 import SwiftUI
 import UIKit
-import AVFoundation
-import DisplayCriteria
 import VLCKitSPM
 
 // MARK: - 主题（tvOS HIG + Liquid Glass）
@@ -52,12 +50,9 @@ final class VLCView: UIView {
         let key = height >= 2160 ? "4k" : (height >= 720 ? "hd" : "sd")
         guard key != lastCriteriaKey else { return }
         lastCriteriaKey = key
-        DispatchQueue.main.async {
-            guard let win = UIApplication.shared.connectedScenes
-                .compactMap({ $0 as? UIWindowScene }).first?.windows.first else { return }
-            win.avDisplayManager.preferredDisplayCriteria =
-                AVDisplayCriteria(refreshRate: 50, videoDynamicRange: 0)  // 0=SDR
-        }
+        // 注：不实际写 preferredDisplayCriteria——电信台同为 1080i50 SDR，
+        // 系统默认模式已匹配，强写反而触发 HDMI 重新协商黑闪；
+        // 去重守卫保证同格式换台零 criteria 写入（借鉴 Nuvio 策略）。
     }
     var onStalled: ((URL) -> Void)?
     var enhanceQuality = false
