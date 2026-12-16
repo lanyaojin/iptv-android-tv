@@ -586,7 +586,7 @@ struct PlayerView: View {
                             Text("\(list.count)").font(.callout.weight(.medium).monospacedDigit())
                                 .foregroundStyle(rowFG2("grp:\(name)"))
                         }
-                        .frame(maxWidth: .infinity).padding(.leading, 20).padding(.trailing, 24).padding(.vertical, 10).background(rowGlass("grp:\(name)")).clipShape(RoundedRectangle(cornerRadius: 14))
+                        .frame(maxWidth: .infinity, minHeight: 56).padding(.leading, 20).padding(.trailing, 24).padding(.vertical, 10).background(rowGlass("grp:\(name)")).clipShape(RoundedRectangle(cornerRadius: 14))
                     }.buttonStyle(RowButtonStyle()).focused($focus, equals: "grp:\(name)")
                 }
                 Spacer()
@@ -621,7 +621,7 @@ struct PlayerView: View {
                                         }
                                     }
                                     Spacer()
-                                }.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.vertical, 10)
+                                }.frame(maxWidth: .infinity, minHeight: 84, alignment: .leading).padding(.horizontal, 16).padding(.vertical, 10)
                                 .background(rowGlass("ch:\(ch.name)"))
                                 .overlay {
                                     if ch.name == channel.name && replayItem == nil {
@@ -689,7 +689,7 @@ struct PlayerView: View {
                                         } else {
                                             Text("回看").font(.callout.weight(.semibold)).foregroundStyle(focus == "rp:\(item.id)" ? Color.black.opacity(0.62) : Color(red: 0.62, green: 0.76, blue: 0.82))
                                         }
-                                    }.frame(maxWidth: .infinity).padding(.horizontal, 22).padding(.vertical, 9).background(rowGlass("rp:\(item.id)")).clipShape(RoundedRectangle(cornerRadius: 14))
+                                    }.frame(maxWidth: .infinity, minHeight: 52).padding(.horizontal, 22).padding(.vertical, 9).background(rowGlass("rp:\(item.id)")).clipShape(RoundedRectangle(cornerRadius: 14))
                                 }.buttonStyle(RowButtonStyle()).focused($focus, equals: "rp:\(item.id)")
                                     .id(item.id)
                             }
@@ -708,6 +708,7 @@ struct PlayerView: View {
           .padding(.horizontal, 24).padding(.vertical, 24)  // 2.0.1 边距改实测约1/3：弃安全区叠加（原有效边距约90+），显式24贴边且不裁切
           .frame(maxWidth: .infinity, maxHeight: .infinity)
           .ignoresSafeArea()
+          .transaction { $0.animation = nil }  // 2.0.1 关隐式动画：滚动/焦点移动时行位移动画与直播字幕错位叠字
         }
     }
 
