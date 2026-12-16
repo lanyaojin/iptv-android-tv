@@ -586,12 +586,12 @@ struct PlayerView: View {
                             Text("\(list.count)").font(.callout.weight(.medium).monospacedDigit())
                                 .foregroundStyle(rowFG2("grp:\(name)"))
                         }
-                        .frame(maxWidth: .infinity, minHeight: 56).padding(.leading, 20).padding(.trailing, 24).padding(.vertical, 10).background(rowGlass("grp:\(name)")).clipShape(RoundedRectangle(cornerRadius: 14))
+                        .frame(maxWidth: .infinity, minHeight: 64).padding(.leading, 20).padding(.trailing, 24).padding(.vertical, 10).background(rowGlass("grp:\(name)")).clipShape(RoundedRectangle(cornerRadius: 14))
                     }.buttonStyle(RowButtonStyle()).focused($focus, equals: "grp:\(name)")
                 }
                 Spacer()
                 Text("Menu 关闭").font(.callout.weight(.medium)).foregroundStyle(TVTheme.tertiary).padding(.leading, 8)
-            }.padding(16).frame(width: 232).frame(maxHeight: .infinity, alignment: .top).background(Color.black.opacity(0.80)).clipShape(RoundedRectangle(cornerRadius: 24)).focusSection()
+            }.padding(16).frame(width: 264).frame(maxHeight: .infinity, alignment: .top).background(Color.black.opacity(0.80)).clipShape(RoundedRectangle(cornerRadius: 24)).focusSection()
             // 频道
             VStack(alignment: .leading, spacing: 12) {
                 Text(g).font(.title3.bold()).foregroundStyle(TVTheme.primary).padding(.horizontal,16).padding(.vertical,6).background(Color.black.opacity(0.5)).clipShape(Capsule())
@@ -621,7 +621,7 @@ struct PlayerView: View {
                                         }
                                     }
                                     Spacer()
-                                }.frame(maxWidth: .infinity, minHeight: 84, alignment: .leading).padding(.horizontal, 16).padding(.vertical, 10)
+                                }.frame(maxWidth: .infinity, minHeight: 96, alignment: .leading).padding(.horizontal, 16).padding(.vertical, 10)
                                 .background(rowGlass("ch:\(ch.name)"))
                                 .overlay {
                                     if ch.name == channel.name && replayItem == nil {
@@ -635,7 +635,7 @@ struct PlayerView: View {
                         }
                     }.padding(.horizontal, 4).padding(.vertical, 8)
                 }
-            }.padding(16).frame(width: 440).frame(maxHeight: .infinity, alignment: .top).background(Color.black.opacity(0.80)).clipShape(RoundedRectangle(cornerRadius: 24)).focusSection()
+            }.padding(16).frame(width: 500).frame(maxHeight: .infinity, alignment: .top).background(Color.black.opacity(0.80)).clipShape(RoundedRectangle(cornerRadius: 24)).focusSection()
             // 节目
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
@@ -649,7 +649,7 @@ struct PlayerView: View {
                         Text("直播中\(store.currentProgram(for: guideCh).map { " · \($0.program)" } ?? "")")
                             .font(.callout.weight(.semibold)).foregroundStyle(rowFG("live")).lineLimit(1)
                         Spacer()
-                    }.frame(maxWidth: .infinity, minHeight: 56).padding(.horizontal, 22).padding(.vertical, 10).background(rowGlass("live")).clipShape(RoundedRectangle(cornerRadius: 14))
+                    }.frame(maxWidth: .infinity, minHeight: 64).padding(.horizontal, 22).padding(.vertical, 10).background(rowGlass("live")).clipShape(RoundedRectangle(cornerRadius: 14))
                 }.buttonStyle(RowButtonStyle()).focused($focus, equals: "live")
                 if store.replayIsStale, let d = store.replayLatestDate {
                     Text("节目单数据已过期（最新 \(ReplayItem.fmt1.string(from: d))），回看仍可播")
@@ -689,7 +689,7 @@ struct PlayerView: View {
                                         } else {
                                             Text("回看").font(.callout.weight(.semibold)).foregroundStyle(focus == "rp:\(item.id)" ? Color.black.opacity(0.62) : Color(red: 0.62, green: 0.76, blue: 0.82))
                                         }
-                                    }.frame(maxWidth: .infinity, minHeight: 52).padding(.horizontal, 22).padding(.vertical, 9).background(rowGlass("rp:\(item.id)")).clipShape(RoundedRectangle(cornerRadius: 14))
+                                    }.frame(maxWidth: .infinity, minHeight: 60).padding(.horizontal, 22).padding(.vertical, 9).background(rowGlass("rp:\(item.id)")).clipShape(RoundedRectangle(cornerRadius: 14))
                                 }.buttonStyle(RowButtonStyle()).focused($focus, equals: "rp:\(item.id)")
                                     .id(item.id)
                             }
@@ -705,7 +705,7 @@ struct PlayerView: View {
           }
           // 1.2.6 排版修复：内容收进安全区（旧版 ignoresSafeArea 贴边溢出、
           // 焦点框出界、右列贴边），背景单独全屏。
-          .padding(.horizontal, 24).padding(.vertical, 24)  // 2.0.1 边距改实测约1/3：弃安全区叠加（原有效边距约90+），显式24贴边且不裁切
+          .padding(.horizontal, 16).padding(.vertical, 16)  // 2.0.1 边距约1/3贴边+整体放大（用户19:50定调）：弃安全区叠加（原有效边距约90+），显式24贴边且不裁切
           .frame(maxWidth: .infinity, maxHeight: .infinity)
           .ignoresSafeArea()
           .transaction { $0.animation = nil }  // 2.0.1 关隐式动画：滚动/焦点移动时行位移动画与直播字幕错位叠字
