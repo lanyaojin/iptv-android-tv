@@ -3,7 +3,12 @@
 # 共享容器限制不生效，系统一直显示旧图。现去掉扩展、构建时重绘静态图。
 from PIL import Image, ImageDraw, ImageFont
 import pathlib
-FONT = "/System/Library/Fonts/PingFang.ttc"
+import os
+FONT = next((f for f in ["/System/Library/Fonts/STHeiti Medium.ttc",
+    "/System/Library/Fonts/Hiragino Sans GB.ttc",
+    "/System/Library/Fonts/Supplemental/Songti.ttc",
+    "/Library/Fonts/Arial Unicode.ttf"] if os.path.exists(f)), None)
+assert FONT, "no CJK font on runner"
 def make(w, h, path):
     img = Image.new("RGB", (w, h), (8, 26, 20))
     d = ImageDraw.Draw(img)
