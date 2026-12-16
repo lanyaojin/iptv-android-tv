@@ -288,7 +288,7 @@ struct PlayerView: View {
                 VStack(spacing: 24) {
                     LogoView(logo: channel.logo, name: channel.name, w: 168, h: 96)
                     ProgressView().scaleEffect(1.4).tint(.white)
-                    Text("正在连接 \(channel.name) · \(sourceLabel)")
+                    Text("正在连接 \(channel.name)")
                         .font(.title3.weight(.semibold)).foregroundStyle(TVTheme.primary)
                     if stallCount > 0 {
                         Text("线路无响应，正在自动切换备源…")
