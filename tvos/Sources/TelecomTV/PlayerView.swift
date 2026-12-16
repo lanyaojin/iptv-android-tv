@@ -195,6 +195,15 @@ struct VLCPlayerView: UIViewRepresentable {
 
 enum Panel { case none, guide, sources, info }
 
+// 2.0.1 行按钮：弃系统 .card（聚焦放大+自带内边距，实测与标题/相邻行重叠、
+// 底部行被切）。不放大，聚焦靠 rowGlass 白底区分，尺寸完全由行内容决定。
+struct RowButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.99 : 1.0)
+    }
+}
+
 struct PlayerView: View {
     @ObservedObject var store: ChannelStore
     @State var channel: Channel
@@ -224,6 +233,7 @@ struct PlayerView: View {
     @State var connectingTick = 0
     @State var sameSourceRetried = false
     @State var settingsQuery = ""
+    @State var showAdvanced = false
     @AppStorage("net1905URL") var net1905URL = "http://192.168.6.4:1905/interface.m3u"
     @StateObject var vlcHolder = VLCHolder()
     @AppStorage("enhanceQuality") var enhanceQuality = true
@@ -516,26 +526,27 @@ struct PlayerView: View {
             HStack(spacing: 18) {
                 LogoView(logo: channel.logo, name: channel.name, w: 112, h: 64)
                 VStack(alignment: .leading, spacing: 6) {
+                    // 2.0.1 正在播放是主要信息放大突出；分辨率/状态降次要行
                     HStack(spacing: 16) {
-                        Text(replayItem.map { "\($0.program)" } ?? channel.name)
+                        Text(channel.name)
                             .font(.title.bold()).foregroundStyle(TVTheme.primary).lineLimit(1)
+                        if replayItem == nil, let cur = store.currentProgram(for: channel) {
+                            Text("正在播放  \(cur.program)")
+                                .font(.title2.weight(.bold)).foregroundStyle(TVTheme.primary).lineLimit(1)
+                        } else if let r = replayItem {
+                            Text("回看  \(r.program)")
+                                .font(.title2.weight(.bold)).foregroundStyle(TVTheme.primary).lineLimit(1)
+                        }
+                    }
+                    HStack(spacing: 12) {
                         Text(sourceLabel).font(.callout.bold()).foregroundStyle(TVTheme.primary)
                             .padding(.horizontal, 12).padding(.vertical, 4)
                             .background(TVTheme.live).clipShape(Capsule())
-                        Text(stats).font(.title3.weight(.medium)).foregroundStyle(TVTheme.secondary)
-                    }
-                    if replayItem == nil {
-                        if let cur = store.currentProgram(for: channel) {
-                            Text("正在播放  \(cur.program)")
-                                .font(.body.weight(.semibold)).foregroundStyle(TVTheme.primary).lineLimit(1)
-                        }
-                    } else {
-                        Text("\(channel.name) · 回看")
-                            .font(.body.weight(.semibold)).foregroundStyle(TVTheme.primary)
+                        Text(stats).font(.callout.weight(.medium)).foregroundStyle(TVTheme.secondary)
                     }
                 }
                 Spacer()
-                Button("播放信息") { panel = .info }.buttonStyle(.card).opacity(0.9)
+                Button("播放信息") { panel = .info }.buttonStyle(RowButtonStyle()).opacity(0.9)
             }
             // v22 OSD 信息框延伸到两头全宽半透明：无圆角无左右边距，内容内边距留白
             .padding(.horizontal, 48).padding(.vertical, 22)
@@ -563,8 +574,8 @@ struct PlayerView: View {
             Array(allItems[max(0, liveIdx - 40)..<min(allItems.count, liveIdx + 25)])
         let liveID = allItems.indices.contains(liveIdx) ? allItems[liveIdx].id : nil
         return ZStack {
-            Color.clear.background(.ultraThinMaterial.opacity(0.10)).background(.black.opacity(0.08)).ignoresSafeArea()  // 1.2.8 背景约90%透明玻璃，透出直播节目
-          HStack(spacing: 0) {
+            Color.clear.background(.ultraThinMaterial.opacity(0.35)).background(.black.opacity(0.38)).ignoresSafeArea()  // 2.0.1 压暗：90%透明实测字幕/台标透出与文字重叠糊字，对齐预期图深色面板
+          HStack(spacing: 16) {
             // 分类
             VStack(alignment: .leading, spacing: 12) {
                 Text("分类").font(.title3.bold()).foregroundStyle(TVTheme.primary).padding(.horizontal,16).padding(.vertical,6).background(Color.black.opacity(0.5)).clipShape(Capsule())
@@ -578,11 +589,11 @@ struct PlayerView: View {
                                 .foregroundStyle(rowFG2("grp:\(name)"))
                         }
                         .frame(maxWidth: .infinity).padding(.leading, 20).padding(.trailing, 24).padding(.vertical, 10).background(rowGlass("grp:\(name)")).clipShape(RoundedRectangle(cornerRadius: 14))
-                    }.buttonStyle(.card).focused($focus, equals: "grp:\(name)")
+                    }.buttonStyle(RowButtonStyle()).focused($focus, equals: "grp:\(name)")
                 }
                 Spacer()
                 Text("Menu 关闭").font(.callout.weight(.medium)).foregroundStyle(TVTheme.tertiary).padding(.leading, 8)
-            }.padding(.horizontal,12).padding(.vertical,16).frame(width: 240).focusSection()
+            }.padding(16).frame(width: 232).frame(maxHeight: .infinity, alignment: .top).background(Color.black.opacity(0.52)).clipShape(RoundedRectangle(cornerRadius: 24)).focusSection()
             // 频道
             VStack(alignment: .leading, spacing: 12) {
                 Text(g).font(.title3.bold()).foregroundStyle(TVTheme.primary).padding(.horizontal,16).padding(.vertical,6).background(Color.black.opacity(0.5)).clipShape(Capsule())
@@ -621,18 +632,18 @@ struct PlayerView: View {
                                     }
                                 }
                                 .clipShape(RoundedRectangle(cornerRadius: TVTheme.Radius.row))
-                            }.buttonStyle(.card).focused($focus, equals: "ch:\(ch.name)")
+                            }.buttonStyle(RowButtonStyle()).focused($focus, equals: "ch:\(ch.name)")
                                 .id("ch:\(ch.name)")
                         }
-                    }.padding(.horizontal, 14).padding(.vertical, 10)
+                    }.padding(.horizontal, 4).padding(.vertical, 8)
                 }
-            }.padding(.horizontal,12).padding(.vertical,16).frame(width: 460).focusSection()
+            }.padding(16).frame(width: 440).frame(maxHeight: .infinity, alignment: .top).background(Color.black.opacity(0.52)).clipShape(RoundedRectangle(cornerRadius: 24)).focusSection()
             // 节目
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
                     Text("\(guideCh.name) 节目单").font(.title3.bold()).foregroundStyle(TVTheme.primary).padding(.horizontal,16).padding(.vertical,6).background(Color.black.opacity(0.5)).clipShape(Capsule())
                     Spacer()
-                    Button("换源") { channel = guideCh; panel = .sources }.buttonStyle(.card)
+                    Button("换源") { channel = guideCh; panel = .sources }.buttonStyle(RowButtonStyle())
                 }
                 Button { playLive(guideCh) } label: {
                     HStack(spacing: 14) {
@@ -640,8 +651,8 @@ struct PlayerView: View {
                         Text("直播中\(store.currentProgram(for: guideCh).map { " · \($0.program)" } ?? "")")
                             .font(.callout.weight(.semibold)).foregroundStyle(rowFG("live")).lineLimit(1)
                         Spacer()
-                    }.frame(maxWidth: .infinity).padding(.horizontal, 22).padding(.vertical, 8).background(rowGlass("live")).clipShape(RoundedRectangle(cornerRadius: 14))
-                }.buttonStyle(.card).focused($focus, equals: "live")
+                    }.frame(maxWidth: .infinity, minHeight: 56).padding(.horizontal, 22).padding(.vertical, 10).background(rowGlass("live")).clipShape(RoundedRectangle(cornerRadius: 14))
+                }.buttonStyle(RowButtonStyle()).focused($focus, equals: "live")
                 if store.replayIsStale, let d = store.replayLatestDate {
                     Text("节目单数据已过期（最新 \(ReplayItem.fmt1.string(from: d))），回看仍可播")
                         .font(.callout.weight(.semibold)).foregroundStyle(.yellow)
@@ -681,10 +692,10 @@ struct PlayerView: View {
                                             Text("回看").font(.callout.weight(.semibold)).foregroundStyle(focus == "rp:\(item.id)" ? Color.black.opacity(0.62) : Color(red: 0.62, green: 0.76, blue: 0.82))
                                         }
                                     }.frame(maxWidth: .infinity).padding(.horizontal, 22).padding(.vertical, 9).background(rowGlass("rp:\(item.id)")).clipShape(RoundedRectangle(cornerRadius: 14))
-                                }.buttonStyle(.card).focused($focus, equals: "rp:\(item.id)")
+                                }.buttonStyle(RowButtonStyle()).focused($focus, equals: "rp:\(item.id)")
                                     .id(item.id)
                             }
-                        }.padding(.horizontal, 14).padding(.vertical, 10)
+                        }.padding(.horizontal, 4).padding(.vertical, 8)
                     }
                     .onAppear { if let liveID { proxy.scrollTo(liveID, anchor: .center) } }
                     .onChange(of: guideCh.name) { _, _ in
@@ -692,27 +703,33 @@ struct PlayerView: View {
                     }
                     }
                 }
-            }.padding(.horizontal,12).padding(.vertical,16).frame(maxWidth: .infinity).focusSection()
+            }.padding(16).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top).background(Color.black.opacity(0.52)).clipShape(RoundedRectangle(cornerRadius: 24)).focusSection()
           }
           // 1.2.6 排版修复：内容收进安全区（旧版 ignoresSafeArea 贴边溢出、
           // 焦点框出界、右列贴边），背景单独全屏。
-          .padding(.horizontal, 5).padding(.vertical, 13)  // 1.2.9 外边距11→5（用户实测11仍太宽）；列内12/滚动区14内边距保留，焦点放大距屏边≥17pt防裁切
+          .padding(.horizontal, 24).padding(.vertical, 24)  // 2.0.1 边距改实测约1/3：弃安全区叠加（原有效边距约90+），显式24贴边且不裁切
           .frame(maxWidth: .infinity, maxHeight: .infinity)
+          .ignoresSafeArea()
         }
     }
 
     func panelShell<Content: View>(title: String, @ViewBuilder content: () -> Content) -> some View {
+        // 2.0.1 与三栏同边距24；内容可滚动（原无滚动、内容超高上下被切）；
+        // 背景压暗对齐预期图，亮画面下文字可读。
         HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 14) {
-                Text(title).font(.largeTitle.bold()).foregroundStyle(TVTheme.primary).padding(.horizontal,20).padding(.vertical,8).background(Color.black.opacity(0.5)).clipShape(Capsule())
-                content()
-                Spacer()
+                Text(title).font(.title.bold()).foregroundStyle(TVTheme.primary).padding(.horizontal,20).padding(.vertical,8).background(Color.black.opacity(0.5)).clipShape(Capsule())
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) { content() }
+                        .padding(.horizontal, 4).padding(.vertical, 8)
+                }
                 Text("Menu 关闭").font(.callout.weight(.medium)).foregroundStyle(TVTheme.tertiary).padding(.leading, 8)
             }
-            .padding(32).frame(width: 620).frame(maxHeight: .infinity)
-            .background(.ultraThinMaterial.opacity(0.30)).background(.black.opacity(0.18)) // v21 整体恢复透明
+            .padding(24).frame(width: 580).frame(maxHeight: .infinity)
+            .background(.ultraThinMaterial.opacity(0.45)).background(.black.opacity(0.55))
+            .clipShape(RoundedRectangle(cornerRadius: 24))
             Spacer()
-        }.ignoresSafeArea()
+        }.padding(.horizontal, 24).padding(.vertical, 24).ignoresSafeArea()
     }
 
     var sourcePanel: some View {
@@ -729,7 +746,7 @@ struct PlayerView: View {
                             }
                             Spacer()
                         }.frame(maxWidth: .infinity).padding(.horizontal, 22).padding(.vertical, 10).background(rowBG("src:\(i)")).clipShape(RoundedRectangle(cornerRadius: 14))
-                    }.buttonStyle(.card).focused($focus, equals: "src:\(i)")
+                    }.buttonStyle(RowButtonStyle()).focused($focus, equals: "src:\(i)")
                 }
                 Text("默认=GOP快切8086 · 高清8081备选 · 直连原始=4022")
                     .font(.callout.weight(.medium)).foregroundStyle(TVTheme.tertiary)
@@ -739,7 +756,7 @@ struct PlayerView: View {
                     .font(.title3).padding(.horizontal, 20).padding(.vertical, 10)
                     .background(Color.black.opacity(0.45))
                     .clipShape(RoundedRectangle(cornerRadius: TVTheme.Radius.row))
-                ForEach(SettingsRegistry.search(settingsQuery)) { item in
+                ForEach(SettingsRegistry.search(settingsQuery).filter { $0.id != "net1905" || showAdvanced || !settingsQuery.isEmpty }) { item in
                     switch item.id {
                     case "enhanceQuality": enhanceToggle(item.title, item.desc, $enhanceQuality)
                     case "enhanceFrame": enhanceToggle(item.title, item.desc, $enhanceFrame)
@@ -767,6 +784,17 @@ struct PlayerView: View {
                         .clipShape(RoundedRectangle(cornerRadius: TVTheme.Radius.row))
                     }
                 }
+                if settingsQuery.isEmpty {
+                    Button { showAdvanced.toggle() } label: {
+                        HStack {
+                            Text("高级设置").font(.title3.weight(.semibold)).foregroundStyle(rowFG("adv"))
+                            Spacer()
+                            Image(systemName: showAdvanced ? "chevron.up" : "chevron.down")
+                                .foregroundStyle(rowFG2("adv"))
+                        }.frame(maxWidth: .infinity).padding(.horizontal, 22).padding(.vertical, 10)
+                        .background(rowBG("adv")).clipShape(RoundedRectangle(cornerRadius: 14))
+                    }.buttonStyle(RowButtonStyle()).focused($focus, equals: "adv")
+                }
             }
         }
     }
@@ -789,7 +817,7 @@ struct PlayerView: View {
                     .background(binding.wrappedValue ? TVTheme.accent : Color.white.opacity(0.25))
                     .foregroundStyle(TVTheme.primary).clipShape(Capsule())
             }.frame(maxWidth: .infinity).padding(.horizontal, 22).padding(.vertical, 10).background(rowBG("tog:\(title)")).clipShape(RoundedRectangle(cornerRadius: 14))
-        }.buttonStyle(.card).focused($focus, equals: "tog:\(title)")
+        }.buttonStyle(RowButtonStyle()).focused($focus, equals: "tog:\(title)")
     }
 
     var infoPanel: some View {

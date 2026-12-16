@@ -26,7 +26,7 @@ final class ContentProvider: TVTopShelfContentProvider {
     // +「电信TV」大字 + 副标题，居中排布抗系统填充裁切。
     static func posterURL() -> URL? {
         let file = FileManager.default.temporaryDirectory
-            .appendingPathComponent("topshelf-poster-v200.jpg")
+            .appendingPathComponent("topshelf-poster-v201.jpg")
         if FileManager.default.fileExists(atPath: file.path) { return file }
         let canvas = CGSize(width: 1920, height: 720)
         let renderer = UIGraphicsImageRenderer(size: canvas)

@@ -386,9 +386,8 @@ struct GroupChipStyle: ButtonStyle {
     let focused: Bool
     func makeBody(configuration: Configuration) -> some View {
         return configuration.label
-            .font(.title3.weight(.bold))
             .foregroundStyle(.white)
-            .padding(.vertical, 12).padding(.horizontal, 26)
+            .frame(width: 118, height: 76)
             .background(selected ? TVTheme.accent : Color.white.opacity(0.14))
             .clipShape(Capsule())
             .overlay(Capsule().strokeBorder(focused ? Color.white : Color.white.opacity(0.18),
@@ -403,7 +402,7 @@ struct ChannelCardStyle: ButtonStyle {
     let focused: Bool
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .padding(14)
+            .padding(12)
             .background(TVTheme.cardBG)
             .clipShape(RoundedRectangle(cornerRadius: TVTheme.Radius.card + 6))
             .overlay(RoundedRectangle(cornerRadius: TVTheme.Radius.card + 6)
@@ -446,11 +445,15 @@ struct ContentView: View {
             } else {
                 VStack(spacing: 18) {
                     // 顶栏：分组 chips + 时钟（APTV 式）
-                    HStack(spacing: 14) {
-                        Text("电信TV").font(.system(size: 38, weight: .black)).foregroundStyle(.white)
+                    HStack(spacing: 10) {
+                        Text("电信TV").font(.system(size: 34, weight: .black)).fixedSize().foregroundStyle(.white)
                         ForEach(store.groups, id: \.0) { g, chans in
                             Button { selectedGroup = g } label: {
-                                Text("\(g) \(chans.count)")
+                                VStack(spacing: 2) {
+                                    Text(g).font(.title3.weight(.bold)).lineLimit(1)
+                                    Text("\(chans.count)").font(.callout.weight(.semibold).monospacedDigit())
+                                        .foregroundStyle(.white.opacity(0.75))
+                                }
                             }
                             .buttonStyle(GroupChipStyle(selected: (selectedGroup ?? store.groups.first?.0) == g, focused: focusedGroup == g))
                             .focused($focusedGroup, equals: g)
@@ -458,22 +461,29 @@ struct ContentView: View {
                         // 2.0 收藏/最近入口（借鉴 Nuvio）：常用台一键达；
                         // 聚焦频道卡按 Play/Pause 键加/取消收藏。
                         ForEach([("收藏", library.favorites.count), ("最近", library.recents.count)], id: \.0) { g, n in
-                            Button { selectedGroup = g } label: { Text("\(g) \(n)") }
+                            Button { selectedGroup = g } label: {
+                                VStack(spacing: 2) {
+                                    Text(g).font(.title3.weight(.bold)).lineLimit(1)
+                                    Text("\(n)").font(.callout.weight(.semibold).monospacedDigit())
+                                        .foregroundStyle(.white.opacity(0.75))
+                                }
+                            }
                                 .buttonStyle(GroupChipStyle(selected: selectedGroup == g, focused: focusedGroup == g))
                                 .focused($focusedGroup, equals: g)
                         }
                         Spacer()
-                        Text(Date.now, format: .dateTime.hour().minute().second())
+                        Text(Date.now, format: .dateTime.hour(.twoDigits(amPM: .omitted)).minute())
                             .font(.title2.weight(.semibold).monospacedDigit()).foregroundStyle(.white)
-                            .padding(.vertical, 10).padding(.horizontal, 20)
+                            .lineLimit(1).fixedSize()
+                            .frame(width: 118, height: 76)
                             .background(.white.opacity(0.14)).clipShape(RoundedRectangle(cornerRadius: 14))
-                    }.padding(.horizontal, 48).padding(.top, 28)
+                    }.padding(.horizontal, 40).padding(.top, 24)
                     // 预览卡片墙
                     ScrollView {
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 300), spacing: 26)], spacing: 26) {
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 24), count: 5), spacing: 24) {
                             ForEach(Array(currentChannels.enumerated()), id: \.element.id) { idx, ch in
                                 Button { playing = ch; lastChannel = ch.name; library.recordRecent(ch.name) } label: {
-                                    VStack(alignment: .leading, spacing: 10) {
+                                    VStack(alignment: .leading, spacing: 8) {
                                         ZStack(alignment: .bottomLeading) {
                                             RoundedRectangle(cornerRadius: 16)
                                                 .fill(Color(white: 0.30))
@@ -488,7 +498,7 @@ struct ContentView: View {
                                                             .frame(maxWidth: .infinity)
                                                     }
                                                 }
-                                                .frame(height: 168).clipped()
+                                                .frame(height: 142).clipped()
                                                 .clipShape(RoundedRectangle(cornerRadius: 16))
                                             } else {
                                                 LogoView(logo: ch.logo, name: ch.name, w: 210, h: 118)
@@ -508,7 +518,7 @@ struct ContentView: View {
                                                         .clipShape(RoundedRectangle(cornerRadius: 8))
                                                 }
                                             }.padding(12)
-                                        }.frame(maxWidth: .infinity).frame(height: 168)
+                                        }.frame(maxWidth: .infinity).frame(height: 142)
                                         // 1.2.9 卡片统一尺寸：台名行固定44、节目名行固定36预留占位，
                                         // 无节目名留空不塌陷，所有卡片等高（168+10+44+10+36=268）
                                         HStack(alignment: .firstTextBaseline, spacing: 12) {
@@ -519,9 +529,7 @@ struct ContentView: View {
                                             if library.isFavorite(ch.name) {
                                                 Image(systemName: "star.fill").foregroundStyle(.yellow)
                                             }
-                                            Text("+\(max(ch.sources.count - 1, 0))源").font(.callout.weight(.medium)).fixedSize()
-                                                .foregroundStyle(.white.opacity(0.62))
-                                        }.padding(.horizontal, 8).frame(height: 44)
+                                        }.padding(.horizontal, 8).frame(height: 36)
                                         // 2.0 卡片信息+2：当前节目+进度条+接下来节目（借鉴 Nuvio 频道行）
                                         VStack(alignment: .leading, spacing: 4) {
                                             Text(store.currentProgram(for: ch)?.program ?? " ")
@@ -532,17 +540,14 @@ struct ContentView: View {
                                             } else {
                                                 ProgressBar(value: 0).opacity(0.25)
                                             }
-                                            Text(store.nextProgram(for: ch).map { "接下来 \(ReplayItem.fmt2.string(from: $0.start ?? Date())) \($0.program)" } ?? " ")
-                                                .font(.caption.weight(.medium)).foregroundStyle(.white.opacity(0.55))
-                                                .lineLimit(1).minimumScaleFactor(0.7)
                                         }
                                         .frame(maxWidth: .infinity, alignment: .leading)
-                                        .padding(.horizontal, 8).frame(height: 64)
-                                    }.frame(height: 296, alignment: .top)
+                                        .padding(.horizontal, 8).frame(height: 44)
+                                    }.frame(height: 238, alignment: .top)
                                 }.buttonStyle(ChannelCardStyle(focused: focusedCard == ch.name))
                                 .focused($focusedCard, equals: ch.name)
                             }
-                        }.padding(.horizontal, 48).padding(.vertical, 20)
+                        }.padding(.horizontal, 40).padding(.vertical, 18)
                     }
                 }
             }
