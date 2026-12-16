@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import AVFoundation
+import DisplayCriteria
 import VLCKitSPM
 
 // MARK: - 主题（tvOS HIG + Liquid Glass）
@@ -55,7 +56,7 @@ final class VLCView: UIView {
             guard let win = UIApplication.shared.connectedScenes
                 .compactMap({ $0 as? UIWindowScene }).first?.windows.first else { return }
             win.avDisplayManager.preferredDisplayCriteria =
-                AVDisplayCriteria(refreshRate: 50, videoDynamicRange: .standard)
+                AVDisplayCriteria(refreshRate: 50, videoDynamicRange: 0)  // 0=SDR
         }
     }
     var onStalled: ((URL) -> Void)?
