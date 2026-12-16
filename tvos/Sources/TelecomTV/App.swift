@@ -439,7 +439,9 @@ struct ContentView: View {
                                                         .clipShape(RoundedRectangle(cornerRadius: 8))
                                                 }
                                             }.padding(12)
-                                        }.frame(height: 168)
+                                        }.frame(maxWidth: .infinity).frame(height: 168)
+                                        // 1.2.9 卡片统一尺寸：台名行固定44、节目名行固定36预留占位，
+                                        // 无节目名留空不塌陷，所有卡片等高（168+10+44+10+36=268）
                                         HStack(alignment: .firstTextBaseline, spacing: 12) {
                                             Text(ch.name).font(.title3.weight(.semibold)).foregroundStyle(.black)
                                                 .lineLimit(1).minimumScaleFactor(0.5)
@@ -447,12 +449,13 @@ struct ContentView: View {
                                             Spacer()
                                             Text("\(ch.sources.count)源").font(.callout.weight(.medium)).fixedSize()
                                                 .foregroundStyle(.black.opacity(0.62))
-                                        }.padding(.horizontal, 8)
-                                        if let prog = store.currentProgram(for: ch) {
-                                            Text(prog.program).font(.callout.weight(.medium)).foregroundStyle(.black.opacity(0.62))
-                                                .lineLimit(1).padding(.horizontal, 8)
-                                        }
-                                    }
+                                        }.padding(.horizontal, 8).frame(height: 44)
+                                        Text(store.currentProgram(for: ch)?.program ?? " ")
+                                            .font(.callout.weight(.medium)).foregroundStyle(.black.opacity(0.62))
+                                            .lineLimit(1).minimumScaleFactor(0.7)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                            .padding(.horizontal, 8).frame(height: 36)
+                                    }.frame(height: 268, alignment: .top)
                                 }.buttonStyle(.card)
                             }
                         }.padding(.horizontal, 48).padding(.vertical, 20)
