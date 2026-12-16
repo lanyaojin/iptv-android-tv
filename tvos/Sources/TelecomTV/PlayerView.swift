@@ -539,9 +539,7 @@ struct PlayerView: View {
                         }
                     }
                     HStack(spacing: 12) {
-                        Text(sourceLabel).font(.callout.bold()).foregroundStyle(TVTheme.primary)
-                            .padding(.horizontal, 12).padding(.vertical, 4)
-                            .background(TVTheme.live).clipShape(Capsule())
+                        // 2.0.1 不显示线路徽标（GOP快切等非主要信息，功能保留）
                         Text(stats).font(.callout.weight(.medium)).foregroundStyle(TVTheme.secondary)
                     }
                 }
@@ -861,9 +859,6 @@ struct PlayerView: View {
                     HStack(spacing: 14) {
                         Text(channel.name).font(.system(size: 30, weight: .bold))
                             .foregroundStyle(TVTheme.primary).lineLimit(1)
-                        Text(sourceLabel).font(.callout.bold()).foregroundStyle(.white)
-                            .padding(.horizontal, 12).padding(.vertical, 4)
-                            .background(TVTheme.accent).clipShape(Capsule())
                         if LibraryStore.shared.isFavorite(channel.name) {
                             Image(systemName: "star.fill").foregroundStyle(.yellow)
                         }
