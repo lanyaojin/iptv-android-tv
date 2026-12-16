@@ -97,11 +97,24 @@ struct ReplayItem: Identifiable, Hashable {
     }
     var isLive: Bool { if let a=start, let b=end { return a<=Date() && Date()<b }; return false }
     var isPast: Bool { if let b=end { return b<=Date() }; return true }
+    // 1.2.8 日期简写：今天只显时分；昨天/前天/明天用相对日；
+    // 其余日期用 MM-dd。缩短时间列、消除与节目名重叠。
     var displayTime: String {
-        let f = Self.fmt1; let g = Self.fmt2
-        if let a = start, let b = end { return "\(f.string(from: a))-\(g.string(from: b))" }
-        return ""
+        guard let a = start, let b = end else { return "" }
+        let g = Self.fmt2
+        let cal = Calendar.current
+        let day = cal.dateComponents([.day], from: cal.startOfDay(for: Date()),
+                                     to: cal.startOfDay(for: a)).day ?? 0
+        let range = "\(g.string(from: a))-\(g.string(from: b))"
+        switch day {
+        case 0: return range
+        case -1: return "昨天 \(range)"
+        case -2: return "前天 \(range)"
+        case 1: return "明天 \(range)"
+        default: return "\(Self.fmt3.string(from: a)) \(range)"
+        }
     }
+    static let fmt3: DateFormatter = { let f=DateFormatter(); f.dateFormat="MM-dd"; return f }()
     static let fmt1: DateFormatter = { let f=DateFormatter(); f.dateFormat="MM-dd HH:mm"; return f }()
     static let fmt2: DateFormatter = { let f=DateFormatter(); f.dateFormat="HH:mm"; return f }()
     static func parse(_ t: String) -> (Date?, Date?, String) {
