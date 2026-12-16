@@ -509,22 +509,22 @@ struct ContentView: View {
                                                     LogoView(logo: ch.logo, name: ch.name, w: 210, h: 118)
                                                         .frame(width: geo.size.width, height: geo.size.height)
                                                 }
+                                                // 2.0.3 节目名称在前（左）、频道数字在后（右）
                                                 HStack(alignment: .top, spacing: 8) {
-                                                    Text(String(format: "%03d", idx + 1))
-                                                        .font(.callout.bold().monospacedDigit())
-                                                        .padding(.horizontal, 10).padding(.vertical, 3)
-                                                        .background(.black.opacity(0.55)).foregroundStyle(.white)
-                                                        .clipShape(RoundedRectangle(cornerRadius: 8))
-                                                    Spacer(minLength: 0)
-                                                    // 2.0.3 节目名放原可回看位置，可回看角标不再显示
                                                     if let prog = store.currentProgram(for: ch)?.program, !prog.isEmpty {
                                                         Text(prog).font(.callout.weight(.semibold))
                                                             .lineLimit(1).truncationMode(.tail)
                                                             .padding(.horizontal, 10).padding(.vertical, 3)
                                                             .background(.black.opacity(0.55)).foregroundStyle(.white)
                                                             .clipShape(RoundedRectangle(cornerRadius: 8))
-                                                            .frame(maxWidth: geo.size.width * 0.68, alignment: .trailing)
+                                                            .frame(maxWidth: geo.size.width * 0.68, alignment: .leading)
                                                     }
+                                                    Spacer(minLength: 0)
+                                                    Text(String(format: "%03d", idx + 1))
+                                                        .font(.callout.bold().monospacedDigit())
+                                                        .padding(.horizontal, 10).padding(.vertical, 3)
+                                                        .background(.black.opacity(0.55)).foregroundStyle(.white)
+                                                        .clipShape(RoundedRectangle(cornerRadius: 8))
                                                 }.padding(12)
                                             }
                                             .frame(width: geo.size.width, height: geo.size.height)
