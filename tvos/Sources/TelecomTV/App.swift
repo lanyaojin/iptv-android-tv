@@ -259,6 +259,24 @@ final class ChannelStore: ObservableObject {
                                      playable: false))
             }
         }
+        // 2.0.5 源优先级（用户原则，全频道）：机顶盒高清 > 机顶盒SD > 1905高清 > 一般源。
+        // 稳定排序写死，不依赖各订阅合并顺序；GOP快切为机顶盒高清派生，仍默认。
+        func rank(_ src: Source) -> Int {
+            switch src.label {
+            case "GOP快切": return 0
+            case "默认", "HD", "4K": return 1
+            case "HD·备": return 2
+            case "SD": return 3
+            case "直连原始": return 4
+            case "1905": return 5
+            default: return 6
+            }
+        }
+        for i in chans.indices {
+            chans[i].sources = chans[i].sources.enumerated()
+                .sorted { (rank($0.element), $0.offset) < (rank($1.element), $1.offset) }
+                .map(\.element)
+        }
         channels = chans
         rebuildIndexes()
         loading = false
@@ -536,7 +554,7 @@ struct ContentView: View {
                                         // 2.0.4 下方一行汉字节目名，半透明文字框，无时间无可回看
                                         HStack(alignment: .center, spacing: 10) {
                                             Text(store.currentProgram(for: ch)?.program ?? "—")
-                                                .font(.title3.weight(.medium)).foregroundStyle(.white)
+                                                .font(.callout.weight(.semibold)).foregroundStyle(.white)
                                                 .lineLimit(1).truncationMode(.tail)
                                                 .padding(.horizontal, 10).padding(.vertical, 3)
                                                 .background(.black.opacity(0.55))
