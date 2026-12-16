@@ -391,7 +391,7 @@ struct GroupChipStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         return configuration.label
             .foregroundStyle(.white)
-            .frame(width: 176, height: 64)
+            .frame(width: 176, height: 64, alignment: .center)
             .background(selected ? TVTheme.accent : Color.white.opacity(0.14))
             .clipShape(Capsule())
             .overlay(Capsule().strokeBorder(focused ? Color.white : Color.white.opacity(0.18),
@@ -479,8 +479,8 @@ struct ContentView: View {
                         Text(Date.now, format: .dateTime.hour(.twoDigits(amPM: .omitted)).minute())
                             .font(.title2.weight(.semibold).monospacedDigit()).foregroundStyle(.white)
                             .lineLimit(1).fixedSize()
-                            .frame(width: 156, height: 64)
-                            .background(.white.opacity(0.14)).clipShape(RoundedRectangle(cornerRadius: 14))
+                            .frame(width: 176, height: 64, alignment: .center)
+                            .background(.white.opacity(0.14)).clipShape(Capsule())
                     }.padding(.horizontal, 40).padding(.top, 24)
                     // 预览卡片墙
                     ScrollView {
@@ -509,37 +509,38 @@ struct ContentView: View {
                                                     LogoView(logo: ch.logo, name: ch.name, w: 210, h: 118)
                                                         .frame(width: geo.size.width, height: geo.size.height)
                                                 }
-                                                // 2.0.3 节目名称在前（左）、频道数字在后（右）
-                                                HStack(alignment: .top, spacing: 8) {
-                                                    if let prog = store.currentProgram(for: ch)?.program, !prog.isEmpty {
-                                                        Text(prog).font(.callout.weight(.semibold))
+                                                // 2.0.4 按示意图3：预览左下频道名、右下数字，半透明文字框
+                                                VStack {
+                                                    Spacer(minLength: 0)
+                                                    HStack(alignment: .bottom, spacing: 8) {
+                                                        Text(ch.name).font(.callout.weight(.semibold))
                                                             .lineLimit(1).truncationMode(.tail)
                                                             .padding(.horizontal, 10).padding(.vertical, 3)
                                                             .background(.black.opacity(0.55)).foregroundStyle(.white)
                                                             .clipShape(RoundedRectangle(cornerRadius: 8))
                                                             .frame(maxWidth: geo.size.width * 0.68, alignment: .leading)
+                                                        Spacer(minLength: 0)
+                                                        Text(String(format: "%03d", idx + 1))
+                                                            .font(.callout.bold().monospacedDigit())
+                                                            .padding(.horizontal, 10).padding(.vertical, 3)
+                                                            .background(.black.opacity(0.55)).foregroundStyle(.white)
+                                                            .clipShape(RoundedRectangle(cornerRadius: 8))
                                                     }
-                                                    Spacer(minLength: 0)
-                                                    Text(String(format: "%03d", idx + 1))
-                                                        .font(.callout.bold().monospacedDigit())
-                                                        .padding(.horizontal, 10).padding(.vertical, 3)
-                                                        .background(.black.opacity(0.55)).foregroundStyle(.white)
-                                                        .clipShape(RoundedRectangle(cornerRadius: 8))
                                                 }.padding(12)
                                             }
                                             .frame(width: geo.size.width, height: geo.size.height)
                                             .clipShape(RoundedRectangle(cornerRadius: 16))
                                             .overlay(RoundedRectangle(cornerRadius: 16)
                                                 .strokeBorder(.white.opacity(0.35), lineWidth: 1))
-                                        }.frame(maxWidth: .infinity).aspectRatio(16/9, contentMode: .fit)
-                                        // 2.0.3 下行只显示台名+当前节目时段（节目名已在预览框内，不重复）；
-                                        // 台名降字号与汉字节目名比例协调
-                                        HStack(alignment: .firstTextBaseline, spacing: 10) {
-                                            Text(ch.name).font(.system(size: 28, weight: .semibold)).foregroundStyle(.white)
-                                                .lineLimit(1).fixedSize()
-                                            Text(store.currentProgram(for: ch)?.displayTime ?? "")
-                                                .font(.callout.weight(.medium).monospacedDigit()).foregroundStyle(.white.opacity(0.85))
+                                                                                }.frame(maxWidth: .infinity).aspectRatio(16/9, contentMode: .fit)
+                                        // 2.0.4 下方一行汉字节目名，半透明文字框，无时间无可回看
+                                        HStack(alignment: .center, spacing: 10) {
+                                            Text(store.currentProgram(for: ch)?.program ?? "—")
+                                                .font(.title3.weight(.medium)).foregroundStyle(.white)
                                                 .lineLimit(1).truncationMode(.tail)
+                                                .padding(.horizontal, 10).padding(.vertical, 3)
+                                                .background(.black.opacity(0.55))
+                                                .clipShape(RoundedRectangle(cornerRadius: 8))
                                             Spacer(minLength: 0)
                                             if library.isFavorite(ch.name) {
                                                 Image(systemName: "star.fill").foregroundStyle(.yellow)
