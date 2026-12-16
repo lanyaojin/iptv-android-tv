@@ -364,7 +364,7 @@ struct LogoView: View {
             // 2.0 台标兜底 6 色品牌色底按台名 hash 取色（借鉴 Nuvio），
             // 无台标的台也有辨识度；有台标时深底衬白标不糊。
             RoundedRectangle(cornerRadius: 12)
-                .fill(LinearGradient(colors: Self.palette[abs(name.hashValue) % Self.palette.count],
+                .fill(LinearGradient(colors: Self.palette[name.unicodeScalars.reduce(0) { $0 + Int($1.value) } % Self.palette.count],
                                      startPoint: .top, endPoint: .bottom))
             RoundedRectangle(cornerRadius: 12)
                 .strokeBorder(.white.opacity(0.28), lineWidth: 1.5)
