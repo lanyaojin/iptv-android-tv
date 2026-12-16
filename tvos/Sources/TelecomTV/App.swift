@@ -70,6 +70,8 @@ struct Channel: Identifiable, Hashable {
     let group: String
     let logo: String?
     var sources: [Source]
+    // 2.0.2 服务端 playable 字段：1905 补节目单的台无回看权，角标只对真可回看台显示
+    var playable: Bool = true
     var url: URL { sources.first!.url }
     // 当前节目截图（PVE 8085 抓帧，缓存120秒），失败回退台标
     // 截图按分钟桶更新：只保留最新一帧，旧桶由 URLCache 上限(16MB内存/32MB磁盘)自动淘汰
@@ -253,7 +255,8 @@ final class ChannelStore: ObservableObject {
             } else if ChannelGrouping.quality(c.name) >= 4 {
                 byKey[ChannelGrouping.key(c.name)] = chans.count
                 chans.append(Channel(name: c.name, group: "央视", logo: c.logo,
-                                     sources: c.sources.map { Source(label: "1905", url: $0.url) }))
+                                     sources: c.sources.map { Source(label: "1905", url: $0.url) },
+                                     playable: false))
             }
         }
         channels = chans
@@ -304,12 +307,13 @@ final class ChannelStore: ObservableObject {
 
     static func parseChannels(_ text: String) -> [Channel] {
         var result: [Channel] = []
-        var name = "", group = "", logo: String?
+        var name = "", group = "", logo: String?; var playable = true
         for raw in text.split(separator: "\n") {
             let line = raw.trimmingCharacters(in: .whitespaces)
             if line.hasPrefix("#EXTINF") {
                 group = attr(line, "group-title") ?? ""
                 logo = attr(line, "tvg-logo")
+                playable = !["0", "false", "no"].contains((attr(line, "playable") ?? "1").lowercased())
                 name = line.split(separator: ",", maxSplits: 1).last.map(String.init) ?? ""
             } else if line.hasPrefix("http"), let url = URL(string: line), !name.isEmpty {
                 let label = group.isEmpty ? "默认" : group
@@ -317,7 +321,7 @@ final class ChannelStore: ObservableObject {
                     result[i].sources.append(Source(label: label, url: url))
                 } else {
                     result.append(Channel(name: name, group: group.isEmpty ? "其他" : group,
-                                          logo: logo, sources: [Source(label: "默认", url: url)]))
+                                          logo: logo, sources: [Source(label: "默认", url: url)], playable: playable))
                 }
                 name = ""
             }
@@ -511,7 +515,7 @@ struct ContentView: View {
                                                     .background(.black.opacity(0.55)).foregroundStyle(.white)
                                                     .clipShape(RoundedRectangle(cornerRadius: 8))
                                                 Spacer()
-                                                if !store.replay(for: ch).isEmpty {
+                                                if ch.playable && !store.replay(for: ch).isEmpty {
                                                     Text("可回看").font(.callout.bold())
                                                         .padding(.horizontal, 10).padding(.vertical, 3)
                                                         .background(TVTheme.accent).foregroundStyle(.white)
