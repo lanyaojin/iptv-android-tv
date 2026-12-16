@@ -629,7 +629,7 @@ struct PlayerView: View {
           }
           // 1.2.6 排版修复：内容收进安全区（旧版 ignoresSafeArea 贴边溢出、
           // 焦点框出界、右列贴边），背景单独全屏。
-          .padding(.horizontal, 11).padding(.vertical, 13)  // 1.2.8 外边距22→11；列内12/滚动区14内边距留焦点放大余量防贴边裁切
+          .padding(.horizontal, 5).padding(.vertical, 13)  // 1.2.9 外边距11→5（用户实测11仍太宽）；列内12/滚动区14内边距保留，焦点放大距屏边≥17pt防裁切
           .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
