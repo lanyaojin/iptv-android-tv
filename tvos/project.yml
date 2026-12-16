@@ -16,8 +16,8 @@ targets:
     dependencies:
       - package: VLCKitSPM
         product: VLCKitSPM
-      - target: TopShelf
-        embed: true
+      # 2.0.1 TopShelf 静态海报：不用扩展（免费签名/共享容器限制致旧缓存不失效），
+      # 只用 brandassets 静态 Top Shelf Image，系统更新 App 即刷新
     info:
       path: Sources/TelecomTV/Info.plist
       properties:

@@ -572,7 +572,7 @@ struct PlayerView: View {
             Array(allItems[max(0, liveIdx - 40)..<min(allItems.count, liveIdx + 25)])
         let liveID = allItems.indices.contains(liveIdx) ? allItems[liveIdx].id : nil
         return ZStack {
-            Color.clear.background(.ultraThinMaterial.opacity(0.35)).background(.black.opacity(0.38)).ignoresSafeArea()  // 2.0.1 压暗：90%透明实测字幕/台标透出与文字重叠糊字，对齐预期图深色面板
+            Color.clear.background(.ultraThinMaterial.opacity(0.50)).background(.black.opacity(0.62)).ignoresSafeArea()  // 2.0.1 压暗：90%透明实测字幕/台标透出与文字重叠糊字，对齐预期图深色面板
           HStack(spacing: 16) {
             // 分类
             VStack(alignment: .leading, spacing: 12) {
@@ -591,7 +591,7 @@ struct PlayerView: View {
                 }
                 Spacer()
                 Text("Menu 关闭").font(.callout.weight(.medium)).foregroundStyle(TVTheme.tertiary).padding(.leading, 8)
-            }.padding(16).frame(width: 232).frame(maxHeight: .infinity, alignment: .top).background(Color.black.opacity(0.52)).clipShape(RoundedRectangle(cornerRadius: 24)).focusSection()
+            }.padding(16).frame(width: 232).frame(maxHeight: .infinity, alignment: .top).background(Color.black.opacity(0.80)).clipShape(RoundedRectangle(cornerRadius: 24)).focusSection()
             // 频道
             VStack(alignment: .leading, spacing: 12) {
                 Text(g).font(.title3.bold()).foregroundStyle(TVTheme.primary).padding(.horizontal,16).padding(.vertical,6).background(Color.black.opacity(0.5)).clipShape(Capsule())
@@ -635,7 +635,7 @@ struct PlayerView: View {
                         }
                     }.padding(.horizontal, 4).padding(.vertical, 8)
                 }
-            }.padding(16).frame(width: 440).frame(maxHeight: .infinity, alignment: .top).background(Color.black.opacity(0.52)).clipShape(RoundedRectangle(cornerRadius: 24)).focusSection()
+            }.padding(16).frame(width: 440).frame(maxHeight: .infinity, alignment: .top).background(Color.black.opacity(0.80)).clipShape(RoundedRectangle(cornerRadius: 24)).focusSection()
             // 节目
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
@@ -701,7 +701,7 @@ struct PlayerView: View {
                     }
                     }
                 }
-            }.padding(16).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top).background(Color.black.opacity(0.52)).clipShape(RoundedRectangle(cornerRadius: 24)).focusSection()
+            }.padding(16).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top).background(Color.black.opacity(0.80)).clipShape(RoundedRectangle(cornerRadius: 24)).focusSection()
           }
           // 1.2.6 排版修复：内容收进安全区（旧版 ignoresSafeArea 贴边溢出、
           // 焦点框出界、右列贴边），背景单独全屏。
