@@ -344,7 +344,7 @@ struct PlayerView: View {
                     guideGroup = channel.group; guideChannel = channel; panel = .guide
                     // 焦点恢复（借鉴 Nuvio）：打开面板焦点落当前频道
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { focus = "ch:\(channel.name)" }
-                case .right: panel = .sources
+                case .right: withAnimation(.spring(response: 0.38, dampingFraction: 0.86)) { panel = .sources }
                 @unknown default: break
                 }
             }
@@ -591,6 +591,7 @@ struct PlayerView: View {
             // 频道
             VStack(alignment: .leading, spacing: 12) {
                 Text(g).font(.title3.bold()).foregroundStyle(TVTheme.primary).padding(.horizontal,16).padding(.vertical,6).background(Color.black.opacity(0.5)).clipShape(Capsule())
+                ScrollViewReader { chProxy in
                 ScrollView {
                     LazyVStack(spacing: 10) {
                         ForEach(chans) { ch in
@@ -631,13 +632,15 @@ struct PlayerView: View {
                         }
                     }.padding(.horizontal, 4).padding(.vertical, 8)
                 }
+                .onAppear { chProxy.scrollTo("ch:\(channel.name)", anchor: .center) }
+                }
             }.padding(16).frame(width: 500).frame(maxHeight: .infinity, alignment: .top).background(.ultraThinMaterial.opacity(0.10)).background(Color.black.opacity(0.08)).clipShape(RoundedRectangle(cornerRadius: 24)).focusSection()
             // 节目
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
                     Text("\(guideCh.name) 节目单").font(.title3.bold()).foregroundStyle(TVTheme.primary).padding(.horizontal,16).padding(.vertical,6).background(Color.black.opacity(0.5)).clipShape(Capsule())
                     Spacer()
-                    Button("换源") { channel = guideCh; panel = .sources }.buttonStyle(RowButtonStyle())
+                    Button("换源") { channel = guideCh; withAnimation(.spring(response: 0.38, dampingFraction: 0.86)) { panel = .sources } }.buttonStyle(RowButtonStyle())
                 }
                 Button { playLive(guideCh) } label: {
                     HStack(spacing: 14) {
@@ -660,7 +663,7 @@ struct PlayerView: View {
                 } else {
                     ScrollViewReader { proxy in
                     ScrollView {
-                        LazyVStack(spacing: 10) {
+                        LazyVStack(spacing: 6) {
                             ForEach(items) { item in
                                 Button {
                                     if item.isLive { playLive(guideCh) }
@@ -685,7 +688,7 @@ struct PlayerView: View {
                                         } else {
                                             Text("回看").font(.callout.weight(.semibold)).foregroundStyle(focus == "rp:\(item.id)" ? Color.black.opacity(0.62) : Color(red: 0.62, green: 0.76, blue: 0.82))
                                         }
-                                    }.frame(maxWidth: .infinity, minHeight: 60).padding(.horizontal, 22).padding(.vertical, 9).background(rowGlass("rp:\(item.id)")).clipShape(RoundedRectangle(cornerRadius: 14))
+                                    }.frame(maxWidth: .infinity, minHeight: 44).padding(.horizontal, 20).padding(.vertical, 5).background(rowGlass("rp:\(item.id)")).clipShape(RoundedRectangle(cornerRadius: 14))
                                 }.buttonStyle(RowButtonStyle()).focused($focus, equals: "rp:\(item.id)")
                                     .id(item.id)
                             }
@@ -726,30 +729,62 @@ struct PlayerView: View {
         }.padding(.horizontal, 24).padding(.vertical, 24).ignoresSafeArea()
     }
 
-    var sourcePanel: some View {
-        panelShell(title: "换源 · \(channel.name)") {
-            VStack(spacing: 12) {
-                ForEach(Array(channel.sources.enumerated()), id: \.offset) { i, s in
-                    Button {
-                        sourceIndex = i; replayItem = nil; panel = .none; focus = "player"
-                    } label: {
-                        HStack {
-                            Text(s.label).font(.title3.weight(.semibold)).foregroundStyle(rowFG("src:\(i)"))
-                            if i == sourceIndex && replayItem == nil {
-                                Image(systemName: "checkmark.circle.fill").foregroundStyle(TVTheme.accent)
-                            }
-                            Spacer()
-                        }.frame(maxWidth: .infinity).padding(.horizontal, 22).padding(.vertical, 10).background(rowBG("src:\(i)")).clipShape(RoundedRectangle(cornerRadius: 14))
-                    }.buttonStyle(RowButtonStyle()).focused($focus, equals: "src:\(i)")
-                }
-                Text("默认=GOP快切8086 · 高清8081备选 · 直连原始=4022")
-                    .font(.callout.weight(.medium)).foregroundStyle(TVTheme.tertiary)
-                Divider().padding(.vertical, 8)
-                // 2.0.2 精简：高级设置/1905源/二维码全部去掉，只留画质/帧率增强
-                enhanceToggle("画质增强", "对比 · 饱和", $enhanceQuality)
-                enhanceToggle("帧率增强", "去隔行", $enhanceFrame)
-            }
+    // 2.0.6 换源版2：小字体横向胶囊，右键从右上角丝滑弹出，只显主要信息
+    func sourceShortLabel(_ label: String) -> String {
+        switch label {
+        case "GOP快切": return "快切"
+        case "默认", "HD", "4K": return "高清"
+        case "HD·备": return "高清备"
+        case "SD": return "标清"
+        case "直连原始": return "直连"
+        default: return label
         }
+    }
+    var sourcePanel: some View {
+        VStack {
+            HStack {
+                Spacer()
+                VStack(alignment: .leading, spacing: 16) {
+                    Text("换源 · \(channel.name)")
+                        .font(.title3.bold()).foregroundStyle(TVTheme.primary)
+                        .padding(.horizontal, 16).padding(.vertical, 6)
+                        .background(Color.black.opacity(0.5)).clipShape(Capsule())
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 132), spacing: 12)], spacing: 12) {
+                        ForEach(Array(channel.sources.enumerated()), id: \.offset) { i, src in
+                            Button {
+                                sourceIndex = i; replayItem = nil
+                                withAnimation(.spring(response: 0.32, dampingFraction: 0.88)) { panel = .none }
+                                focus = "player"
+                            } label: {
+                                HStack(spacing: 8) {
+                                    Text(sourceShortLabel(src.label))
+                                        .font(.callout.weight(.semibold))
+                                        .foregroundStyle(rowFG("src:\(i)")).lineLimit(1)
+                                    if i == sourceIndex && replayItem == nil {
+                                        Image(systemName: "checkmark.circle.fill").foregroundStyle(TVTheme.accent)
+                                    }
+                                }
+                                .frame(maxWidth: .infinity, minHeight: 52)
+                                .padding(.horizontal, 14)
+                                .background(rowGlass("src:\(i)"))
+                                .clipShape(Capsule())
+                            }.buttonStyle(RowButtonStyle()).focused($focus, equals: "src:\(i)")
+                        }
+                    }
+                    Divider()
+                    enhanceToggle("画质增强", "对比 · 饱和", $enhanceQuality)
+                    enhanceToggle("帧率增强", "去隔行", $enhanceFrame)
+                }
+                .padding(22).frame(width: 660)
+                .background(.ultraThinMaterial.opacity(0.45)).background(.black.opacity(0.55))
+                .clipShape(RoundedRectangle(cornerRadius: 24))
+                .overlay(RoundedRectangle(cornerRadius: 24).strokeBorder(.white.opacity(0.18), lineWidth: 1))
+                .shadow(color: .black.opacity(0.45), radius: 24, y: 10)
+            }
+            Spacer()
+        }
+        .padding(.horizontal, 36).padding(.top, 36).ignoresSafeArea()
+        .transition(.move(edge: .top).combined(with: .opacity))
     }
 
     func enhanceToggle(_ title: String, _ desc: String, _ binding: Binding<Bool>) -> some View {
@@ -761,11 +796,11 @@ struct PlayerView: View {
         } label: {
             HStack(spacing: 14) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(title).font(.title3.weight(.semibold)).foregroundStyle(rowFG("tog:\(title)"))
+                    Text(title).font(.callout.weight(.semibold)).foregroundStyle(rowFG("tog:\(title)"))
                     Text(desc).font(.callout.weight(.medium)).foregroundStyle(rowFG2("tog:\(title)"))
                 }
                 Spacer()
-                Text(binding.wrappedValue ? "开" : "关").font(.title3.weight(.semibold))
+                Text(binding.wrappedValue ? "开" : "关").font(.callout.weight(.semibold))
                     .padding(.horizontal, 18).padding(.vertical, 6)
                     .background(binding.wrappedValue ? TVTheme.accent : Color.white.opacity(0.25))
                     .foregroundStyle(TVTheme.primary).clipShape(Capsule())

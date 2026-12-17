@@ -252,7 +252,7 @@ final class ChannelStore: ObservableObject {
                 for s in c.sources where !chans[i].sources.contains(where: { $0.url == s.url }) {
                     chans[i].sources.append(Source(label: "1905", url: s.url))
                 }
-            } else if ChannelGrouping.quality(c.name) >= 4 {
+            } else if ChannelGrouping.quality(c.name) >= 4 && c.name.uppercased().contains("CCTV") {  // 2.0.6 仅CCTV超高清补入央视，湖南/浙江/LoveNature等不再混入
                 byKey[ChannelGrouping.key(c.name)] = chans.count
                 chans.append(Channel(name: c.name, group: "央视", logo: c.logo,
                                      sources: c.sources.map { Source(label: "1905", url: $0.url) },
@@ -450,9 +450,19 @@ struct ContentView: View {
 
     var body: some View {
         ZStack {
-            // 2.0 全 App 深色统一（与面板/OSD 同语言，进出播放不闪眼）
+            // 2.0.6 首页直播背景：上次频道最新截图铺满+轻模糊压暗，
+            // 不再纯黑单调；无上次频道/截图失败回退深色渐变。
             LinearGradient(colors: [TVTheme.bg, TVTheme.bgDeep],
                            startPoint: .top, endPoint: .bottom).ignoresSafeArea()
+            if let bgCh = store.channels.first(where: { $0.name == lastChannel }),
+               let bgURL = bgCh.snapshotURL(bucket: snapBucket) {
+                AsyncImage(url: bgURL) { phase in
+                    if let img = phase.image {
+                        img.resizable().scaledToFill().blur(radius: 18)
+                    }
+                }.ignoresSafeArea()
+                Color.black.opacity(0.42).ignoresSafeArea()
+            }
             if store.loading {
                 VStack(spacing: 30) {
                     Text("电信TV").font(.system(size: 90, weight: .black)).foregroundStyle(.white)
