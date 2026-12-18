@@ -75,7 +75,7 @@ final class VLCView: UIView {
     // 不让旧台几何带到下一台。
     func resetVideoGeometry() {
         singlePlayer.videoAspectRatio = nil
-        singlePlayer.videoCropGeometry = nil
+        singlePlayer.setCropRatioWithNumerator(0, denominator: 0)  // VLCKit4 无 videoCropGeometry
         singlePlayer.scaleFactor = 0
     }
     func rebindDrawableIfAspectChanged(width: CGFloat, height: CGFloat) {
