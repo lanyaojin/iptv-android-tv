@@ -78,8 +78,25 @@ final class VLCView: UIView {
     // 720×576 标清源（如 CCTV11）原始比例即 4:3 左右黑边，非源故障；
     // 想要全屏用下面画面比例模式（拉伸/裁剪/16:9）。
     var aspectMode: AspectMode = .original
+    // 2.0.9 D1 去重三连写（小盒审核）：aspect/crop/scaleFactor 三连写每次都
+    // 触发 vout place 重算，2.0.8 在 init/play/首帧/onAppear 反复写同一组值，
+    // 把已缩小矩形固化递缩。去重：同模式只写一次；仅模式变化或 stop 重建
+    // vout 后（lastApplied=nil）才重写。首帧/onAppear 调用自动变 no-op。
+    private var lastAppliedAspectMode: AspectMode?
+    // 2.0.9 B DAR 变化 stop 重建：按 URL 学习 DAR 档（720x576 编码比1.25
+    // vs 1920x1080 比1.78，阈值1.5），同档无 stop 快切保 GOP 速度，
+    // 异档 stop 销毁旧 vout 再播，新 place 按全窗口算，不再递缩。
+    private var lastDARBucket: String?
+    private var darCache: [String: String] = [:]
+    private var darRebuiltGen: Int?
+    private func darBucket(width: CGFloat, height: CGFloat) -> String? {
+        guard width > 0, height > 0 else { return nil }
+        return (width / height) < 1.5 ? "sd43" : "hd169"
+    }
     func resetVideoGeometry() { applyAspectMode() }
     func applyAspectMode() {
+        guard lastAppliedAspectMode != aspectMode else { videoView.frame = bounds; return }
+        lastAppliedAspectMode = aspectMode
         switch aspectMode {
         case .original:  // 原始比例，4:3 标清留左右黑边，不变形不裁切
             singlePlayer.videoAspectRatio = nil
@@ -98,11 +115,28 @@ final class VLCView: UIView {
         videoView.frame = bounds
     }
     // 首帧回调：只重申几何参数 + 布局，绝不换 drawable（2.0.7 黑屏根因）。
-    func rebindDrawableIfAspectChanged(width: CGFloat, height: CGFloat) {
-        guard width > 0, height > 0 else { return }
+    // 首帧：学 DAR 档入缓存；若目标档事先未知且与上一台异档、且本代未重建，
+    // 立即 stop 重播一次重建 vout（返回 true，调用方重挂 switch timer）。
+    // 已知异档在 play() 已 stop 重建，这里不再重复。几何写走去重 no-op。
+    func rebindDrawableIfAspectChanged(width: CGFloat, height: CGFloat, url: URL, gen: Int) -> Bool {
+        guard let bucket = darBucket(width: width, height: height) else { return false }
         lastAspectKey = "\(Int(width))x\(Int(height))"
+        darCache[url.absoluteString] = bucket
+        if let last = lastDARBucket, last != bucket, darRebuiltGen != gen {
+            lastDARBucket = bucket
+            darRebuiltGen = gen
+            singlePlayer.stop()
+            lastAppliedAspectMode = nil
+            applyAspectMode()
+            videoView.frame = bounds
+            singlePlayer.media = media(url)
+            singlePlayer.play()
+            return true
+        }
+        lastDARBucket = bucket
         applyAspectMode()
         setNeedsLayout(); layoutIfNeeded()
+        return false
     }
     required init?(coder: NSCoder) { fatalError() }
     override func layoutSubviews() { super.layoutSubviews(); videoView.frame = bounds }
@@ -135,14 +169,22 @@ final class VLCView: UIView {
         pendingWork?.cancel(); pendingWork = nil
         switchTimer?.invalidate(); switchTimer = nil
         watchdogTimer?.invalidate(); watchdogTimer = nil
-        // 不先 stop：直接换 media，旧帧保留到新流接管，缩短黑屏
-        resetVideoGeometry()  // 2.0.7 换台清旧台宽高比/裁切，防小画面
+        // 同 DAR 档不 stop：直接换 media，旧帧保留缩短黑屏（GOP 快切）；
+        // 已知异 DAR 档先 stop 销毁旧 vout（B），place 按全窗口重算防递缩，
+        // 截图遮黑盖住 stop 黑闪。未知档首帧学到后补重建一次（见上）。
+        if let target = darCache[url.absoluteString],
+           let last = lastDARBucket, target != last {
+            singlePlayer.stop()
+            darRebuiltGen = gen
+            lastAppliedAspectMode = nil
+        }
+        resetVideoGeometry()
         videoView.frame = bounds
         singlePlayer.media = media(url)
         singlePlayer.play()
         startSwitchTimer(url, gen: gen)
     }
-    private func startSwitchTimer(_ url: URL, gen: Int) {
+    private func startSwitchTimer(_ url: URL, gen: Int, minWait: Double = 0) {
         var waited = 0.0
         var errorWaited = 0.0
         var firstFrameHits = 0
@@ -151,9 +193,13 @@ final class VLCView: UIView {
             waited += 0.05
             let pl = self.singlePlayer
             if pl.isPlaying && pl.videoSize.width > 0 { firstFrameHits += 1 } else { firstFrameHits = 0 }
-            if firstFrameHits >= 2 {
+            if firstFrameHits >= 2 && waited >= minWait {
                 t.invalidate(); self.switchTimer = nil
-                self.rebindDrawableIfAspectChanged(width: pl.videoSize.width, height: pl.videoSize.height)
+                if self.rebindDrawableIfAspectChanged(width: pl.videoSize.width, height: pl.videoSize.height, url: url, gen: gen) {
+                    // DAR 异档已 stop 重播：重挂 timer 等新首帧（0.3s 防旧 videoSize 误判）
+                    self.startSwitchTimer(url, gen: gen, minWait: 0.3)
+                    return
+                }
                 self.applyCriteriaIfChanged(width: Int(pl.videoSize.width), height: Int(pl.videoSize.height))
                 self.onFirstFrame?(url)
                 self.startWatchdog(url, gen: gen)
@@ -207,6 +253,7 @@ final class VLCView: UIView {
         switchTimer?.invalidate(); switchTimer = nil
         watchdogTimer?.invalidate(); watchdogTimer = nil
         targetURL = nil; isPausedByUser = false
+        lastDARBucket = nil; lastAppliedAspectMode = nil
         singlePlayer.stop()
     }
     func setPaused(_ paused: Bool) {
