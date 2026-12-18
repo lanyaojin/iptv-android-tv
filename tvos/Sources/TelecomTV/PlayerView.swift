@@ -86,13 +86,13 @@ final class VLCView: UIView {
             singlePlayer.setCropRatioWithNumerator(0, denominator: 0)
         case .stretch:   // 拉伸全屏：强制铺满屏幕比例，画面变形但无黑边
             singlePlayer.setCropRatioWithNumerator(0, denominator: 0)
-            singlePlayer.videoAspectRatio = "16:9" as NSString
+            singlePlayer.videoAspectRatio = strdup("16:9") // char* API，strdup 供 libvlc 拷贝
         case .cropFill:  // 裁剪填充：按 16:9 裁掉上下（4:3 源）后铺满，不变形
             singlePlayer.videoAspectRatio = nil
             singlePlayer.setCropRatioWithNumerator(16, denominator: 9)
         case .force169:  // 16:9：强制显示宽高比 16:9（变形同拉伸，专治变形像素误判）
             singlePlayer.setCropRatioWithNumerator(0, denominator: 0)
-            singlePlayer.videoAspectRatio = "16:9" as NSString
+            singlePlayer.videoAspectRatio = strdup("16:9") // char* API，strdup 供 libvlc 拷贝
         }
         singlePlayer.scaleFactor = 0  // fit to window
         videoView.frame = bounds
