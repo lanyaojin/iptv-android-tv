@@ -447,6 +447,13 @@ struct ContentView: View {
     @State var snapBucket = Int(Date().timeIntervalSince1970 / 60)
     @StateObject var library = LibraryStore.shared
     @FocusState var focusedCard: String?
+    // 2.0.7 打开直达上次频道：冷启动有上次频道时只显启动页等频道表，
+    // 不先闪首页预览墙再跳播放；手动进台/退出回首页后 didAutoOpen 置真，
+    // 首页正常显示。频道不存在时 openLastChannel 清 lastChannel 回首页。
+    var splashPending: Bool {
+        playing == nil && !didAutoOpen && store.error == nil
+            && (!lastChannel.isEmpty || !pendingChannel.isEmpty)
+    }
 
     var body: some View {
         ZStack {
@@ -463,7 +470,7 @@ struct ContentView: View {
                 }.ignoresSafeArea()
                 Color.black.opacity(0.42).ignoresSafeArea()
             }
-            if store.loading {
+            if store.loading || splashPending {
                 VStack(spacing: 30) {
                     Text("电信TV").font(.system(size: 90, weight: .black)).foregroundStyle(.white)
                     ProgressView().scaleEffect(1.6)
@@ -514,7 +521,7 @@ struct ContentView: View {
                     ScrollView {
                         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 24), count: 5), spacing: 24) {
                             ForEach(Array(currentChannels.enumerated()), id: \.element.id) { idx, ch in
-                                Button { playing = ch; lastChannel = ch.name; library.recordRecent(ch.name) } label: {
+                                Button { didAutoOpen = true; playing = ch; lastChannel = ch.name; library.recordRecent(ch.name) } label: {
                                     VStack(alignment: .leading, spacing: 8) {
                                         // 2.0.3 预览统一16:9等高：截图源图比例不一，
                                         // 用GeometryReader定框+scaledToFill裁切，禁止原图尺寸撑高卡片
@@ -618,7 +625,7 @@ struct ContentView: View {
             if playing == nil, let n = focusedCard { library.toggleFavorite(n) }
         }
         .fullScreenCover(item: $playing) { ch in
-            PlayerView(store: store, channel: ch, onExit: { playing = nil },
+            PlayerView(store: store, channel: ch, onExit: { didAutoOpen = true; playing = nil },
                        onChannelChange: { lastChannel = $0.name; library.recordRecent($0.name) })
         }
     }

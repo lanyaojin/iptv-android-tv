@@ -31,7 +31,8 @@ final class VLCView: UIView {
     // v17 去 GOP 后切台仍闪退，隔离双播放器并发 stop/media/play、旧台延迟释放、
     // standby 首帧切换等变量；代价是切台会短暂黑屏/连接卡，先保稳定。
     private let singlePlayer = VLCMediaPlayer()
-    private let videoView = UIView()
+    private var videoView = UIView()
+    private var lastAspectKey = ""
     private(set) var targetURL: URL?
     private var switchTimer: Timer?
     private var watchdogTimer: Timer?
@@ -62,8 +63,39 @@ final class VLCView: UIView {
         backgroundColor = .black
         videoView.backgroundColor = .black
         videoView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        videoView.contentMode = .scaleAspectFit
         addSubview(videoView)
         singlePlayer.drawable = videoView
+        resetVideoGeometry()
+    }
+    // 2.0.7 小画面修复：标清台（CCTV11 等 4:3 两边黑边）切到高清台后，
+    // VLC vout 沿用上一台的宽高比/裁切/缩放，画面缩成中间约 2/3、四周黑边，
+    // 五六次必现、退出重进才恢复。每次换台先清几何状态、scaleFactor=0
+    // （fit to window）；首帧宽高比档变化时再换新 drawable 强制 vout 重建，
+    // 不让旧台几何带到下一台。
+    func resetVideoGeometry() {
+        singlePlayer.videoAspectRatio = nil
+        singlePlayer.videoCropGeometry = nil
+        singlePlayer.scaleFactor = 0
+    }
+    func rebindDrawableIfAspectChanged(width: CGFloat, height: CGFloat) {
+        guard width > 0, height > 0 else { return }
+        let ratio = width / height
+        let key = ratio < 1.45 ? "43" : (ratio > 1.9 ? "wide" : "169")
+        defer { lastAspectKey = key }
+        guard !lastAspectKey.isEmpty, key != lastAspectKey else {
+            videoView.frame = bounds; setNeedsLayout(); layoutIfNeeded(); return
+        }
+        let fresh = UIView(frame: bounds)
+        fresh.backgroundColor = .black
+        fresh.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        fresh.contentMode = .scaleAspectFit
+        addSubview(fresh)
+        singlePlayer.drawable = fresh
+        videoView.removeFromSuperview()
+        videoView = fresh
+        resetVideoGeometry()
+        setNeedsLayout(); layoutIfNeeded()
     }
     required init?(coder: NSCoder) { fatalError() }
     override func layoutSubviews() { super.layoutSubviews(); videoView.frame = bounds }
@@ -97,6 +129,8 @@ final class VLCView: UIView {
         switchTimer?.invalidate(); switchTimer = nil
         watchdogTimer?.invalidate(); watchdogTimer = nil
         // 不先 stop：直接换 media，旧帧保留到新流接管，缩短黑屏
+        resetVideoGeometry()  // 2.0.7 换台清旧台宽高比/裁切，防小画面
+        videoView.frame = bounds
         singlePlayer.media = media(url)
         singlePlayer.play()
         startSwitchTimer(url, gen: gen)
@@ -112,6 +146,7 @@ final class VLCView: UIView {
             if pl.isPlaying && pl.videoSize.width > 0 { firstFrameHits += 1 } else { firstFrameHits = 0 }
             if firstFrameHits >= 2 {
                 t.invalidate(); self.switchTimer = nil
+                self.rebindDrawableIfAspectChanged(width: pl.videoSize.width, height: pl.videoSize.height)
                 self.applyCriteriaIfChanged(width: Int(pl.videoSize.width), height: Int(pl.videoSize.height))
                 self.onFirstFrame?(url)
                 self.startWatchdog(url, gen: gen)
@@ -353,7 +388,7 @@ struct PlayerView: View {
             vlcHolder.view.togglePause(); paused.toggle(); flashOSD()
         }
         .onExitCommand {
-            if panel != .none { panel = .none; focus = "player" }
+            if panel != .none { withAnimation(.spring(response: 0.32, dampingFraction: 0.88)) { panel = .none }; focus = "player" }
             else if replayItem != nil { replayItem = nil; paused = false; flashOSD() }
             else { onExit() }
         }
@@ -559,7 +594,16 @@ struct PlayerView: View {
     var guidePanel: some View {
         let g = guideGroup ?? channel.group
         let chans = store.groups.first(where: { $0.0 == g })?.1 ?? store.channels
-        let allItems = store.sortedReplay(for: guideCh)
+        // 2.0.7 子菜单协调（CCTV4K/5/5+ 实测）：节目单含 0 时长条目
+        // （13:11-13:11 宣传片等）与同起止重复条目，逐行占位使行距忽大忽小、
+        // 与频道列不对齐。过滤 <60 秒非直播条目并按起止+节目名去重，
+        // 三栏行高改固定值（分类64/频道96/节目52），不再 minHeight+padding 叠加漂移。
+        var seenItemKeys = Set<String>()
+        let allItems = store.sortedReplay(for: guideCh).filter { item in
+            if let a = item.start, let b = item.end, b.timeIntervalSince(a) < 60, !item.isLive { return false }
+            let k = "\(item.start?.timeIntervalSince1970 ?? 0)|\(item.end?.timeIntervalSince1970 ?? 0)|\(item.program)"
+            return seenItemKeys.insert(k).inserted
+        }
         // 1.2.6 节目单正序：旧版 reversed() 倒序，服务端补了未来1天后
         // 明天节目顶最前全标未播。改正序并以直播节目为中心开窗：
         // 前40条回看 + 直播中 + 后24条未播，打开即定位直播行。
@@ -583,7 +627,7 @@ struct PlayerView: View {
                             Text("\(list.count)").font(.callout.weight(.medium).monospacedDigit())
                                 .foregroundStyle(rowFG2("grp:\(name)"))
                         }
-                        .frame(maxWidth: .infinity, minHeight: 64).padding(.leading, 20).padding(.trailing, 24).padding(.vertical, 10).background(rowGlass("grp:\(name)")).clipShape(RoundedRectangle(cornerRadius: 14))
+                        .frame(maxWidth: .infinity).frame(height: 64).padding(.leading, 20).padding(.trailing, 24).background(rowGlass("grp:\(name)")).clipShape(RoundedRectangle(cornerRadius: 14))
                     }.buttonStyle(RowButtonStyle()).focused($focus, equals: "grp:\(name)")
                 }
                 Spacer()
@@ -593,7 +637,7 @@ struct PlayerView: View {
                 Text(g).font(.title3.bold()).foregroundStyle(TVTheme.primary).padding(.horizontal,16).padding(.vertical,6).background(Color.black.opacity(0.5)).clipShape(Capsule())
                 ScrollViewReader { chProxy in
                 ScrollView {
-                    LazyVStack(spacing: 10) {
+                    LazyVStack(spacing: 8) {
                         ForEach(chans) { ch in
                             Button { playLive(ch) } label: {
                                 // 2.0 频道行当前节目副行+进度条（借鉴 Nuvio 频道行）：
@@ -618,7 +662,7 @@ struct PlayerView: View {
                                         }
                                     }
                                     Spacer()
-                                }.frame(maxWidth: .infinity, minHeight: 96, alignment: .leading).padding(.horizontal, 16).padding(.vertical, 10)
+                                }.frame(maxWidth: .infinity, alignment: .leading).frame(height: 96).padding(.horizontal, 16)
                                 .background(rowGlass("ch:\(ch.name)"))
                                 .overlay {
                                     if ch.name == channel.name && replayItem == nil {
@@ -648,7 +692,7 @@ struct PlayerView: View {
                         Text("直播中\(store.currentProgram(for: guideCh).map { " · \($0.program)" } ?? "")")
                             .font(.callout.weight(.semibold)).foregroundStyle(rowFG("live")).lineLimit(1)
                         Spacer()
-                    }.frame(maxWidth: .infinity, minHeight: 64).padding(.horizontal, 22).padding(.vertical, 10).background(rowGlass("live")).clipShape(RoundedRectangle(cornerRadius: 14))
+                    }.frame(maxWidth: .infinity).frame(height: 56).padding(.horizontal, 22).background(rowGlass("live")).clipShape(RoundedRectangle(cornerRadius: 14))
                 }.buttonStyle(RowButtonStyle()).focused($focus, equals: "live")
                 if store.replayIsStale, let d = store.replayLatestDate {
                     Text("节目单数据已过期（最新 \(ReplayItem.fmt1.string(from: d))），回看仍可播")
@@ -663,7 +707,7 @@ struct PlayerView: View {
                 } else {
                     ScrollViewReader { proxy in
                     ScrollView {
-                        LazyVStack(spacing: 6) {
+                        LazyVStack(spacing: 4) {
                             ForEach(items) { item in
                                 Button {
                                     if item.isLive { playLive(guideCh) }
@@ -682,13 +726,13 @@ struct PlayerView: View {
                                             .foregroundStyle(rowFG("rp:\(item.id)")).lineLimit(1)
                                         Spacer()
                                         if item.isLive {
-                                            Text("直播中").font(.callout.bold()).foregroundStyle(TVTheme.live)
+                                            Text("直播中").font(.callout.bold()).foregroundStyle(TVTheme.live).frame(width: 72, alignment: .trailing)
                                         } else if !item.isPast {
-                                            Text("未播").font(.callout.weight(.medium)).foregroundStyle(focus == "rp:\(item.id)" ? Color.black.opacity(0.5) : Color.white.opacity(0.55))
+                                            Text("未播").font(.callout.weight(.medium)).foregroundStyle(focus == "rp:\(item.id)" ? Color.black.opacity(0.5) : Color.white.opacity(0.55)).frame(width: 72, alignment: .trailing)
                                         } else {
-                                            Text("回看").font(.callout.weight(.semibold)).foregroundStyle(focus == "rp:\(item.id)" ? Color.black.opacity(0.62) : Color(red: 0.62, green: 0.76, blue: 0.82))
+                                            Text("回看").font(.callout.weight(.semibold)).foregroundStyle(focus == "rp:\(item.id)" ? Color.black.opacity(0.62) : Color(red: 0.62, green: 0.76, blue: 0.82)).frame(width: 72, alignment: .trailing)
                                         }
-                                    }.frame(maxWidth: .infinity, minHeight: 44).padding(.horizontal, 20).padding(.vertical, 5).background(rowGlass("rp:\(item.id)")).clipShape(RoundedRectangle(cornerRadius: 14))
+                                    }.frame(maxWidth: .infinity).frame(height: 52).padding(.horizontal, 20).background(rowGlass("rp:\(item.id)")).clipShape(RoundedRectangle(cornerRadius: 14))
                                 }.buttonStyle(RowButtonStyle()).focused($focus, equals: "rp:\(item.id)")
                                     .id(item.id)
                             }
@@ -749,8 +793,12 @@ struct PlayerView: View {
                         .font(.title3.bold()).foregroundStyle(TVTheme.primary)
                         .padding(.horizontal, 16).padding(.vertical, 6)
                         .background(Color.black.opacity(0.5)).clipShape(Capsule())
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 132), spacing: 12)], spacing: 12) {
-                        ForEach(Array(channel.sources.enumerated()), id: \.offset) { i, src in
+                    // 2.0.7 整组弹出：弃 LazyVGrid（胶囊逐个物化、直接出现不协调），
+                    // 改急切 HStack 分行，整块面板作为一个整体从右上角缩放弹出。
+                    VStack(spacing: 12) {
+                      ForEach(Array(stride(from: 0, to: channel.sources.count, by: 3)), id: \.self) { rowStart in
+                        HStack(spacing: 12) {
+                        ForEach(Array(channel.sources.enumerated().dropFirst(rowStart).prefix(3)), id: \.offset) { i, src in
                             Button {
                                 sourceIndex = i; replayItem = nil
                                 withAnimation(.spring(response: 0.32, dampingFraction: 0.88)) { panel = .none }
@@ -764,12 +812,14 @@ struct PlayerView: View {
                                         Image(systemName: "checkmark.circle.fill").foregroundStyle(TVTheme.accent)
                                     }
                                 }
-                                .frame(maxWidth: .infinity, minHeight: 52)
-                                .padding(.horizontal, 14)
+                                .frame(width: 197, height: 52)  // 2.0.7 胶囊等宽，末行不拉伸
+                                .padding(.horizontal, 6)
                                 .background(rowGlass("src:\(i)"))
                                 .clipShape(Capsule())
                             }.buttonStyle(RowButtonStyle()).focused($focus, equals: "src:\(i)")
                         }
+                        }
+                      }
                     }
                     Divider()
                     enhanceToggle("画质增强", "对比 · 饱和", $enhanceQuality)
@@ -784,7 +834,7 @@ struct PlayerView: View {
             Spacer()
         }
         .padding(.horizontal, 36).padding(.top, 36).ignoresSafeArea()
-        .transition(.move(edge: .top).combined(with: .opacity))
+        .transition(.scale(scale: 0.90, anchor: .topTrailing).combined(with: .opacity))
     }
 
     func enhanceToggle(_ title: String, _ desc: String, _ binding: Binding<Bool>) -> some View {
