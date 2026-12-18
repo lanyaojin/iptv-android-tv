@@ -68,33 +68,40 @@ final class VLCView: UIView {
         singlePlayer.drawable = videoView
         resetVideoGeometry()
     }
-    // 2.0.7 小画面修复：标清台（CCTV11 等 4:3 两边黑边）切到高清台后，
-    // VLC vout 沿用上一台的宽高比/裁切/缩放，画面缩成中间约 2/3、四周黑边，
-    // 五六次必现、退出重进才恢复。每次换台先清几何状态、scaleFactor=0
-    // （fit to window）；首帧宽高比档变化时再换新 drawable 强制 vout 重建，
-    // 不让旧台几何带到下一台。
-    func resetVideoGeometry() {
-        singlePlayer.videoAspectRatio = nil
-        singlePlayer.setCropRatioWithNumerator(0, denominator: 0)  // VLCKit4 无 videoCropGeometry
-        singlePlayer.scaleFactor = 0
+    // 2.0.8 紧急修复（2.0.7 回归）：2.0.7 在首帧后、播放中途换新 drawable
+    // 强制 vout 重建，VLCKit tvOS 播放中换 drawable 不重新挂载视频输出，
+    // 新 view 永远黑屏、音频照常（CCTV11 切台全黑有声实测）。
+    // 铁律：drawable 一生只绑一次，永不中途更换（v18 单 drawable 稳定性）。
+    // 几何只走参数：每次换台清旧台 aspect/crop、scaleFactor=0（fit），
+    // 首帧后再按用户画面比例模式重申一遍（vout 创建时可能重置参数），
+    // 全程不碰 drawable，黑屏与小画面两个问题都不再触发。
+    // 720×576 标清源（如 CCTV11）原始比例即 4:3 左右黑边，非源故障；
+    // 想要全屏用下面画面比例模式（拉伸/裁剪/16:9）。
+    var aspectMode: AspectMode = .original
+    func resetVideoGeometry() { applyAspectMode() }
+    func applyAspectMode() {
+        switch aspectMode {
+        case .original:  // 原始比例，4:3 标清留左右黑边，不变形不裁切
+            singlePlayer.videoAspectRatio = nil
+            singlePlayer.setCropRatioWithNumerator(0, denominator: 0)
+        case .stretch:   // 拉伸全屏：强制铺满屏幕比例，画面变形但无黑边
+            singlePlayer.setCropRatioWithNumerator(0, denominator: 0)
+            singlePlayer.videoAspectRatio = "16:9" as NSString
+        case .cropFill:  // 裁剪填充：按 16:9 裁掉上下（4:3 源）后铺满，不变形
+            singlePlayer.videoAspectRatio = nil
+            singlePlayer.setCropRatioWithNumerator(16, denominator: 9)
+        case .force169:  // 16:9：强制显示宽高比 16:9（变形同拉伸，专治变形像素误判）
+            singlePlayer.setCropRatioWithNumerator(0, denominator: 0)
+            singlePlayer.videoAspectRatio = "16:9" as NSString
+        }
+        singlePlayer.scaleFactor = 0  // fit to window
+        videoView.frame = bounds
     }
+    // 首帧回调：只重申几何参数 + 布局，绝不换 drawable（2.0.7 黑屏根因）。
     func rebindDrawableIfAspectChanged(width: CGFloat, height: CGFloat) {
         guard width > 0, height > 0 else { return }
-        let ratio = width / height
-        let key = ratio < 1.45 ? "43" : (ratio > 1.9 ? "wide" : "169")
-        defer { lastAspectKey = key }
-        guard !lastAspectKey.isEmpty, key != lastAspectKey else {
-            videoView.frame = bounds; setNeedsLayout(); layoutIfNeeded(); return
-        }
-        let fresh = UIView(frame: bounds)
-        fresh.backgroundColor = .black
-        fresh.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        fresh.contentMode = .scaleAspectFit
-        addSubview(fresh)
-        singlePlayer.drawable = fresh
-        videoView.removeFromSuperview()
-        videoView = fresh
-        resetVideoGeometry()
+        lastAspectKey = "\(Int(width))x\(Int(height))"
+        applyAspectMode()
         setNeedsLayout(); layoutIfNeeded()
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -230,6 +237,20 @@ struct VLCPlayerView: UIViewRepresentable {
 
 enum Panel { case none, guide, sources, info }
 
+// 2.0.8 画面比例（用户令）：标清 4:3 源默认原始黑边，可选拉伸/裁剪/16:9。
+// 选择持久化（AppStorage aspectMode），切换即时生效不重播、不换 drawable。
+enum AspectMode: String, CaseIterable {
+    case original, stretch, cropFill, force169
+    var label: String {
+        switch self {
+        case .original: return "原始"
+        case .stretch: return "拉伸全屏"
+        case .cropFill: return "裁剪填充"
+        case .force169: return "16:9"
+        }
+    }
+}
+
 // 2.0.1 行按钮：弃系统 .card（聚焦放大+自带内边距，实测与标题/相邻行重叠、
 // 底部行被切）。不放大，聚焦靠 rowGlass 白底区分，尺寸完全由行内容决定。
 struct RowButtonStyle: ButtonStyle {
@@ -270,6 +291,8 @@ struct PlayerView: View {
     @StateObject var vlcHolder = VLCHolder()
     @AppStorage("enhanceQuality") var enhanceQuality = true
     @AppStorage("enhanceFrame") var enhanceFrame = true
+    @AppStorage("aspectMode") var aspectModeRaw = AspectMode.original.rawValue
+    var aspectMode: AspectMode { AspectMode(rawValue: aspectModeRaw) ?? .original }
     @FocusState var focus: String?
     @Environment(\.scenePhase) var scenePhase
 
@@ -421,6 +444,8 @@ struct PlayerView: View {
         .onAppear {
             vlcHolder.view.enhanceQuality = enhanceQuality
             vlcHolder.view.enhanceFrame = enhanceFrame
+            vlcHolder.view.aspectMode = aspectMode
+            vlcHolder.view.applyAspectMode()
             vlcHolder.view.onFirstFrame = { url in
                 DispatchQueue.main.async { guard url == currentURL else { return }; connecting = false; stallCount = 0; sameSourceRetried = false; bufferingStreak = 0; lastFrameURL = channel.snapshotURL(bucket: Int(Date().timeIntervalSince1970 / 60)); if showZap { flashZap() } }
             }
@@ -822,6 +847,31 @@ struct PlayerView: View {
                       }
                     }
                     Divider()
+                    // 2.0.8 画面比例四档：原始（黑边）/拉伸全屏/裁剪填充/16:9，
+                    // 即时生效不重播；标清 4:3 台（如 CCTV11）选拉伸或裁剪可全屏。
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("画面比例").font(.callout.weight(.semibold)).foregroundStyle(TVTheme.primary)
+                        HStack(spacing: 12) {
+                            ForEach(AspectMode.allCases, id: \.rawValue) { mode in
+                                Button {
+                                    aspectModeRaw = mode.rawValue
+                                    vlcHolder.view.aspectMode = mode
+                                    vlcHolder.view.applyAspectMode()
+                                } label: {
+                                    HStack(spacing: 6) {
+                                        Text(mode.label).font(.callout.weight(.semibold))
+                                            .foregroundStyle(rowFG("asp:\(mode.rawValue)")).lineLimit(1)
+                                        if aspectMode == mode {
+                                            Image(systemName: "checkmark.circle.fill").foregroundStyle(TVTheme.accent)
+                                        }
+                                    }
+                                    .frame(width: 143, height: 52)
+                                    .background(rowGlass("asp:\(mode.rawValue)"))
+                                    .clipShape(Capsule())
+                                }.buttonStyle(RowButtonStyle()).focused($focus, equals: "asp:\(mode.rawValue)")
+                            }
+                        }
+                    }
                     enhanceToggle("画质增强", "对比 · 饱和", $enhanceQuality)
                     enhanceToggle("帧率增强", "去隔行", $enhanceFrame)
                 }
