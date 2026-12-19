@@ -131,12 +131,56 @@ final class VLCView: UIView {
         lastAspectKey = "\(Int(width))x\(Int(height))"
         darCache[url.absoluteString] = bucket
         lastDARBucket = bucket
-        applyAspectMode()
-        setNeedsLayout(); layoutIfNeeded()
+        forceGeometryReassert(gen: gen)
         return false
     }
+    // 2.1.1 VLCKit 几何优化（2.1.0 实测：递缩不再累积扩散，只剩 CCTV11
+    // 上下相邻台缩一档、再切一台恢复）：异 DAR 切台那一瞬新 vout 的 place
+    // 仍按旧矩形算了一次。首帧确认后强制按全屏 bounds 重申几何——
+    // 校正 drawable 及其 vout 子视图 frame 到全屏、清去重标记重写
+    // aspect/crop/scaleFactor 触发 place 按全窗口重算；0.3s/0.8s 再各
+    // 重申一次覆盖 vout 迟到创建。generation 守卫防旧台回调误伤新台，
+    // 全程不换 drawable、不 stop，不影响 GOP 快切首帧速度。
+    func forceGeometryReassert(gen: Int) {
+        guard gen == playGeneration else { return }
+        let full = bounds.width > 0 ? bounds : (window?.bounds ?? UIScreen.main.bounds)
+        frame = full
+        videoView.frame = full
+        videoView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        for sub in videoView.subviews {
+            sub.frame = videoView.bounds
+            sub.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            sub.contentMode = .scaleAspectFit
+        }
+        lastAppliedAspectMode = nil
+        applyAspectMode()
+        videoView.frame = full
+        setNeedsLayout(); layoutIfNeeded()
+        for delay in [0.3, 0.8] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                guard let self, gen == self.playGeneration else { return }
+                let f = self.bounds.width > 0 ? self.bounds : full
+                self.videoView.frame = f
+                for sub in self.videoView.subviews {
+                    sub.frame = self.videoView.bounds
+                    sub.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+                }
+                self.lastAppliedAspectMode = nil
+                self.applyAspectMode()
+                self.videoView.frame = f
+                self.setNeedsLayout(); self.layoutIfNeeded()
+            }
+        }
+    }
     required init?(coder: NSCoder) { fatalError() }
-    override func layoutSubviews() { super.layoutSubviews(); videoView.frame = bounds }
+    override func layoutSubviews() {
+        super.layoutSubviews(); videoView.frame = bounds
+        // 2.1.1：vout 子视图若被 VLCKit 按旧 place 摆小，布局时拉回全屏
+        for sub in videoView.subviews where sub.frame != videoView.bounds {
+            sub.frame = videoView.bounds
+            sub.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        }
+    }
     private func media(_ url: URL) -> VLCMedia? {
         guard let m = VLCMedia(url: url) else { return nil }
         var opts: [String: Any] = ["network-caching": 250, "live-caching": 250, "file-caching": 250,
