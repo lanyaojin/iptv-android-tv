@@ -23,3 +23,7 @@
 未移植：插件生态、AIOStreams、追剧、点播、双引擎本体等与直播无关部分。
 
 IPA 分发附源码：https://github.com/lanyaojin/iptv-android-tv （tvos-trial 分支）
+
+2.2.0 起播放内核：kingslay/KSPlayer（GPL，APTV 同款 SDK）
+仓库：https://github.com/kingslay/KSPlayer
+用途：KSPlayerLayer/KSMEPlayer(FFmpeg)/KSAVPlayer 双核播放，contentMode 几何。

@@ -4,9 +4,9 @@ options:
   deploymentTarget:
     tvOS: "17.0"
 packages:
-  VLCKitSPM:
-    url: https://github.com/rursache/VLCKitSPM
-    branch: master
+  KSPlayer:
+    url: https://github.com/kingslay/KSPlayer
+    branch: main
 targets:
   TelecomTV:
     type: application
@@ -14,8 +14,8 @@ targets:
     sources:
       - Sources/TelecomTV
     dependencies:
-      - package: VLCKitSPM
-        product: VLCKitSPM
+      - package: KSPlayer
+        product: KSPlayer
       # 2.0.1 TopShelf 静态海报：不用扩展（免费签名/共享容器限制致旧缓存不失效），
       # 只用 brandassets 静态 Top Shelf Image，系统更新 App 即刷新
     info:
@@ -34,8 +34,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.ying.iptv.tvos
-        MARKETING_VERSION: "2.1.1"
-        CURRENT_PROJECT_VERSION: "44"
+        MARKETING_VERSION: "2.2.0"
+        CURRENT_PROJECT_VERSION: "45"
         TARGETED_DEVICE_FAMILY: "3"
         SWIFT_VERSION: "5.0"
         ASSETCATALOG_COMPILER_APPICON_NAME: "App Icon & Top Shelf Image"
@@ -61,8 +61,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.ying.iptv.tvos.TopShelf
-        MARKETING_VERSION: "2.1.1"
-        CURRENT_PROJECT_VERSION: "44"
+        MARKETING_VERSION: "2.2.0"
+        CURRENT_PROJECT_VERSION: "45"
         TARGETED_DEVICE_FAMILY: "3"
         SWIFT_VERSION: "5.0"
         CODE_SIGNING_ALLOWED: "NO"
