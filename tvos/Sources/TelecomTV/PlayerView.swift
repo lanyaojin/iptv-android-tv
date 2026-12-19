@@ -35,7 +35,7 @@ enum KSStateShim { case playing, buffering, paused, error, stopped, loading }
 struct KSPlayerShim { var videoSize: CGSize; var state: KSStateShim }
 
 final class VLCView: UIView, KSPlayerLayerDelegate {
-    private var layer: KSPlayerLayer?
+    private var ksLayer: KSPlayerLayer?
     private(set) var targetURL: URL?
     private var switchTimer: Timer?
     private var watchdogTimer: Timer?
@@ -52,7 +52,7 @@ final class VLCView: UIView, KSPlayerLayerDelegate {
     var enhanceFrame = false
     var aspectMode: AspectMode = .original
     var player: KSPlayerShim {
-        let size = layer?.player.naturalSize ?? .zero
+        let size = ksLayer?.player.naturalSize ?? .zero
         let st: KSStateShim
         switch lastState {
         case .bufferFinished, .readyToPlay: st = isPausedByUser ? .paused : .playing
@@ -82,9 +82,9 @@ final class VLCView: UIView, KSPlayerLayerDelegate {
         case .stretch, .force169: mode = .scaleToFill
         case .cropFill: mode = .scaleAspectFill
         }
-        layer?.player.contentMode = mode
-        layer?.player.view?.contentMode = mode
-        layer?.player.view?.frame = bounds
+        ksLayer?.player.contentMode = mode
+        ksLayer?.player.view?.contentMode = mode
+        ksLayer?.player.view?.frame = bounds
     }
     private func makeOptions() -> KSOptions {
         let o = KSOptions()
@@ -103,7 +103,7 @@ final class VLCView: UIView, KSPlayerLayerDelegate {
         return o
     }
     private func attachPlayerView() {
-        guard let pv = layer?.player.view else { return }
+        guard let pv = ksLayer?.player.view else { return }
         if pv.superview !== self {
             for sub in subviews { sub.removeFromSuperview() }
             pv.frame = bounds
@@ -115,7 +115,7 @@ final class VLCView: UIView, KSPlayerLayerDelegate {
         applyAspectMode()
     }
     func play(_ url: URL) {
-        if targetURL == url && layer != nil { return }
+        if targetURL == url && ksLayer != nil { return }
         targetURL = url
         playGeneration += 1
         let gen = playGeneration
@@ -124,10 +124,10 @@ final class VLCView: UIView, KSPlayerLayerDelegate {
         currentTime = 0
         switchTimer?.invalidate(); switchTimer = nil
         watchdogTimer?.invalidate(); watchdogTimer = nil
-        layer?.stop()
+        ksLayer?.stop()
         for sub in subviews { sub.removeFromSuperview() }
         let newLayer = KSPlayerLayer(url: url, options: makeOptions(), delegate: self)
-        layer = newLayer
+        ksLayer = newLayer
         attachPlayerView()
         newLayer.play()
         startSwitchTimer(url, gen: gen)
@@ -139,8 +139,8 @@ final class VLCView: UIView, KSPlayerLayerDelegate {
             guard let self, self.targetURL == url, self.playGeneration == gen else { t.invalidate(); return }
             waited += 0.05
             self.attachPlayerView()
-            let size = self.layer?.player.naturalSize ?? .zero
-            let playing = self.layer?.player.isPlaying ?? false
+            let size = self.ksLayer?.player.naturalSize ?? .zero
+            let playing = self.ksLayer?.player.isPlaying ?? false
             if waited >= 0.35 && playing && size.width > 0 { firstFrameHits += 1 } else { firstFrameHits = 0 }
             if firstFrameHits >= 3 {
                 t.invalidate(); self.switchTimer = nil
@@ -164,8 +164,8 @@ final class VLCView: UIView, KSPlayerLayerDelegate {
         watchdogTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] t in
             guard let self, self.targetURL == url, self.playGeneration == gen else { t.invalidate(); return }
             if self.isPausedByUser { t.invalidate(); return }
-            let size = self.layer?.player.naturalSize ?? .zero
-            if (self.layer?.player.isPlaying ?? false) && size.width > 0 { badWaited = 0; return }
+            let size = self.ksLayer?.player.naturalSize ?? .zero
+            if (self.ksLayer?.player.isPlaying ?? false) && size.width > 0 { badWaited = 0; return }
             badWaited += 0.5
             if badWaited > 6.0 && !self.stallNotified {
                 self.stallNotified = true
@@ -209,22 +209,22 @@ final class VLCView: UIView, KSPlayerLayerDelegate {
         switchTimer?.invalidate(); switchTimer = nil
         watchdogTimer?.invalidate(); watchdogTimer = nil
         targetURL = nil; isPausedByUser = false
-        layer?.stop(); layer = nil
+        ksLayer?.stop(); ksLayer = nil
         for sub in subviews { sub.removeFromSuperview() }
     }
     func setPaused(_ paused: Bool) {
         isPausedByUser = paused
         if paused {
             watchdogTimer?.invalidate(); watchdogTimer = nil
-            layer?.pause()
+            ksLayer?.pause()
         } else {
-            layer?.play()
+            ksLayer?.play()
             if let url = targetURL { stallNotified = false; startWatchdog(url, gen: playGeneration) }
         }
     }
     func togglePause() { setPaused(!isPausedByUser) }
     func seek(_ seconds: Double) {
-        layer?.seek(time: max(0, currentTime + seconds), autoPlay: true) { _ in }
+        ksLayer?.seek(time: max(0, currentTime + seconds), autoPlay: true) { _ in }
     }
 }
 
