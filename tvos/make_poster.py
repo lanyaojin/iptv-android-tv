@@ -1,4 +1,4 @@
-# TopShelf 静态海报 2.0.7 定版（用户选 B 档）：
+# TopShelf 静态海报 2.1.0（用户选 A 档 45%：字标缩至与 YouTube 同宽，约屏宽29%）：
 # 浅灰纯色底 #E8EAED + 用户原图原字形 D 标（红渐变 D、电信黑、TV 红），
 # D 与「电信TV」基本等高、不突出播放按钮。弃 4K 落基山背景（包 38.7M 太大），
 # 纯色底预计包回约 19M 级。定版效果图 2320x720 内嵌于此，构建时按四规格
@@ -904,7 +904,12 @@ def make(w, h, path):
         ch = int(SRC.width / target); y = (SRC.height - ch) // 2
         box = (0, y, SRC.width, y + ch)
     img = SRC.crop(box).resize((w, h), Image.LANCZOS)
-    img.save(path, optimize=True); print("poster", path, img.size)
+    # 2.1.0 A档：字标整体缩到原 45%（65%->29% 屏宽，与 YouTube 同宽），
+    # 浅灰底 #E8EAED 居中贴回，D 与字等高比例不变。
+    small = img.resize((int(w*0.45), int(h*0.45)), Image.LANCZOS)
+    canvas = Image.new("RGB", (w, h), (0xE8, 0xEA, 0xED))
+    canvas.paste(small, ((w-small.width)//2, (h-small.height)//2))
+    canvas.save(path, optimize=True); print("poster", path, canvas.size)
 base = pathlib.Path(__file__).parent / "Sources/TelecomTV/Assets.xcassets/App Icon & Top Shelf Image.brandassets"
 make(1920, 720, base / "Top Shelf Image.imageset/topshelf.png")
 make(3840, 1440, base / "Top Shelf Image.imageset/topshelf@2x.png")

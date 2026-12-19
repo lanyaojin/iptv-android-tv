@@ -30,7 +30,11 @@ final class VLCView: UIView {
     // v18 单播放器验证：只保留一个 VLCMediaPlayer 和一个 drawable。
     // v17 去 GOP 后切台仍闪退，隔离双播放器并发 stop/media/play、旧台延迟释放、
     // standby 首帧切换等变量；代价是切台会短暂黑屏/连接卡，先保稳定。
-    private let singlePlayer = VLCMediaPlayer()
+    // 2.1.0 C 整组替换（小盒全量）：每次切台 stop 后新建 player+drawable，
+    // 播放前绑定，旧 vout/place 随旧 player 一起销毁，不再跨台残留递缩。
+    // drawable 只在 stop 状态下、play 之前更换（2.0.7 是播放中途换才黑屏）。
+    private var singlePlayer = VLCMediaPlayer()
+    private var previousPlayer: VLCMediaPlayer?
     private var videoView = UIView()
     private var lastAspectKey = ""
     private(set) var targetURL: URL?
@@ -41,7 +45,10 @@ final class VLCView: UIView {
     private var playGeneration = 0
     private var pendingWork: DispatchWorkItem?
     var player: VLCMediaPlayer { singlePlayer }
-    var hasFirstFrame: Bool { player.isPlaying && player.videoSize.width > 0 }
+    // 2.1.0 首帧防假阳性（小盒 S1）：不再直接读 videoSize（可能是上一台残留），
+    // 只认当前 generation 经 switch timer 多次采样确认后置位的标记。
+    private var firstFrameGen = -1
+    var hasFirstFrame: Bool { firstFrameGen == playGeneration && playGeneration > 0 }
     var onFirstFrame: ((URL) -> Void)?
     // 2.0 display criteria 去重（借鉴 Nuvio）：同格式换台不重写 criteria，
     // 减少 HDMI 重新协商黑闪；仅分辨率档变化时才更新。
@@ -119,20 +126,10 @@ final class VLCView: UIView {
     // 立即 stop 重播一次重建 vout（返回 true，调用方重挂 switch timer）。
     // 已知异档在 play() 已 stop 重建，这里不再重复。几何写走去重 no-op。
     func rebindDrawableIfAspectChanged(width: CGFloat, height: CGFloat, url: URL, gen: Int) -> Bool {
+        // 2.1.0：每次 play 已整组重建，此处只学习 DAR 档入缓存，不再 stop 重播。
         guard let bucket = darBucket(width: width, height: height) else { return false }
         lastAspectKey = "\(Int(width))x\(Int(height))"
         darCache[url.absoluteString] = bucket
-        if let last = lastDARBucket, last != bucket, darRebuiltGen != gen {
-            lastDARBucket = bucket
-            darRebuiltGen = gen
-            singlePlayer.stop()
-            lastAppliedAspectMode = nil
-            applyAspectMode()
-            videoView.frame = bounds
-            singlePlayer.media = media(url)
-            singlePlayer.play()
-            return true
-        }
         lastDARBucket = bucket
         applyAspectMode()
         setNeedsLayout(); layoutIfNeeded()
@@ -169,15 +166,24 @@ final class VLCView: UIView {
         pendingWork?.cancel(); pendingWork = nil
         switchTimer?.invalidate(); switchTimer = nil
         watchdogTimer?.invalidate(); watchdogTimer = nil
-        // 同 DAR 档不 stop：直接换 media，旧帧保留缩短黑屏（GOP 快切）；
-        // 已知异 DAR 档先 stop 销毁旧 vout（B），place 按全窗口重算防递缩，
-        // 截图遮黑盖住 stop 黑闪。未知档首帧学到后补重建一次（见上）。
-        if let target = darCache[url.absoluteString],
-           let last = lastDARBucket, target != last {
-            singlePlayer.stop()
-            darRebuiltGen = gen
-            lastAppliedAspectMode = nil
-        }
+        // 2.1.0 A+C 全量（2.0.9 的 D1+B 实测仍缩，用户令全量改）：
+        // 每次切台先 stop（A 保底），再整组换新 player+drawable（C），
+        // 旧 vout/place 彻底销毁，新 place 按全窗口算。截图遮黑盖黑闪。
+        // 旧 player 保留引用到新首帧确认后释放，防 dealloc 时序闪退。
+        singlePlayer.stop()
+        previousPlayer = singlePlayer
+        let newView = UIView()
+        newView.backgroundColor = .black
+        newView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        newView.contentMode = .scaleAspectFit
+        newView.frame = bounds
+        videoView.removeFromSuperview()
+        videoView = newView
+        addSubview(videoView)
+        singlePlayer = VLCMediaPlayer()
+        singlePlayer.drawable = videoView
+        darRebuiltGen = gen
+        lastAppliedAspectMode = nil
         resetVideoGeometry()
         videoView.frame = bounds
         singlePlayer.media = media(url)
@@ -192,14 +198,18 @@ final class VLCView: UIView {
             guard let self, self.targetURL == url, self.playGeneration == gen else { t.invalidate(); return }
             waited += 0.05
             let pl = self.singlePlayer
-            if pl.isPlaying && pl.videoSize.width > 0 { firstFrameHits += 1 } else { firstFrameHits = 0 }
-            if firstFrameHits >= 2 && waited >= minWait {
+            // S1：至少等 0.35s（新 player 冷启，videoSize 不可能是上一台残留）
+            // 且连续 3 次采样 isPlaying+有尺寸，才认首帧。
+            if waited >= 0.35 && pl.isPlaying && pl.videoSize.width > 0 { firstFrameHits += 1 } else { firstFrameHits = 0 }
+            if firstFrameHits >= 3 && waited >= minWait {
                 t.invalidate(); self.switchTimer = nil
                 if self.rebindDrawableIfAspectChanged(width: pl.videoSize.width, height: pl.videoSize.height, url: url, gen: gen) {
                     // DAR 异档已 stop 重播：重挂 timer 等新首帧（0.3s 防旧 videoSize 误判）
                     self.startSwitchTimer(url, gen: gen, minWait: 0.3)
                     return
                 }
+                self.firstFrameGen = gen
+                self.previousPlayer = nil
                 self.applyCriteriaIfChanged(width: Int(pl.videoSize.width), height: Int(pl.videoSize.height))
                 self.onFirstFrame?(url)
                 self.startWatchdog(url, gen: gen)
@@ -221,7 +231,7 @@ final class VLCView: UIView {
             guard let self, self.targetURL == url, self.playGeneration == gen else { t.invalidate(); return }
             let pl = self.singlePlayer
             if self.isPausedByUser || pl.state == .paused { t.invalidate(); return }
-            if pl.isPlaying && pl.videoSize.width > 0 { badWaited = 0; return }
+            if pl.isPlaying && pl.videoSize.width > 0 { badWaited = 0; return }  // watchdog 看原始活性
             badWaited += 0.5
             if badWaited > 6.0 && !self.stallNotified {
                 self.stallNotified = true
@@ -336,7 +346,7 @@ struct PlayerView: View {
     @State var connectingTick = 0
     @State var sameSourceRetried = false
     @StateObject var vlcHolder = VLCHolder()
-    @AppStorage("enhanceQuality") var enhanceQuality = true
+    @AppStorage("enhanceQualityV2") var enhanceQuality = false  // 2.1.0 S2：adjust 默认关（破坏 VideoToolbox 零拷贝），换 key 使旧默认开失效，用户可手动开
     @AppStorage("enhanceFrame") var enhanceFrame = true
     @AppStorage("aspectMode") var aspectModeRaw = AspectMode.original.rawValue
     var aspectMode: AspectMode { AspectMode(rawValue: aspectModeRaw) ?? .original }
@@ -557,7 +567,9 @@ struct PlayerView: View {
         connecting = !vlcHolder.view.hasFirstFrame  // 旧画面还在时不弹连接卡遮黑
         // 2.0 同源先重试一次（借鉴 Nuvio）：组播瞬时抖动常见，
         // 直接降级浪费 GOP 快切；重试仍败再走降级/备源。退避保留防打爆 PVE。
-        if replayItem == nil && !sameSourceRetried {
+        // 2.1.0 S3：8086 无首帧直接降级 8081（下方分支），不再先同源重试，
+        // 使降级实际耗时≈2.5s 而非重试一轮后约 5s。非 8086 源保留同源重试一次。
+        if replayItem == nil && !sameSourceRetried && !currentURL.absoluteString.contains(":8086/") {
             sameSourceRetried = true
             vlcHolder.view.forceReplay(currentURL)
             return
