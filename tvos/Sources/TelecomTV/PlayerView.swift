@@ -83,22 +83,23 @@ final class VLCView: UIView, KSPlayerLayerDelegate {
         case .cropFill: mode = .scaleAspectFill
         }
         layer?.player.contentMode = mode
-        layer?.player.view.contentMode = mode
-        layer?.player.view.frame = bounds
+        layer?.player.view?.contentMode = mode
+        layer?.player.view?.frame = bounds
     }
     private func makeOptions() -> KSOptions {
         let o = KSOptions()
-        o.isLive = true
+        // KSPlayer 2.3.4（钉版兼容 runner Xcode 16.4/Swift 6.1；main 需 6.2）
         o.preferredForwardBufferDuration = 1.0
         o.maxBufferDuration = 4.0
-        o.formatContextOptions = ["fflags": "nobuffer", "flags": "low_delay",
-                                  "probesize": 500_000, "analyzeduration": 1_000_000,
-                                  "rtsp_transport": "tcp"]
+        o.nobuffer = true
+        o.codecLowDelay = true
+        o.probesize = 500_000
+        o.maxAnalyzeDuration = 1_000_000
         o.registerRemoteControll = false
+        o.autoDeInterlace = enhanceFrame
         if enhanceQuality {
-            o.contrast = 1.08; o.brightness = 1.02; o.saturation = 1.10
+            o.videoFilters = ["eq=contrast=1.08:brightness=0.02:saturation=1.10"]
         }
-        KSOptions.yadifMode = enhanceFrame ? 1 : 0
         return o
     }
     private func attachPlayerView() {
@@ -190,7 +191,6 @@ final class VLCView: UIView, KSPlayerLayerDelegate {
         if error != nil { player(layer: layer, state: .error) }
     }
     func player(layer: KSPlayerLayer, bufferedCount: Int, consumeTime: TimeInterval) {}
-    func playerDidReplace(layer: KSPlayerLayer) { attachPlayerView() }
     // 相邻预热：只预热服务端 GOP 缓存，不解码（同 VLCKit 版）
     private var preloadTasks: [URLSessionDataTask] = []
     func preload(_ urls: [URL]) {
@@ -224,7 +224,7 @@ final class VLCView: UIView, KSPlayerLayerDelegate {
     }
     func togglePause() { setPaused(!isPausedByUser) }
     func seek(_ seconds: Double) {
-        layer?.seek(time: max(0, currentTime + seconds))
+        layer?.seek(time: max(0, currentTime + seconds), autoPlay: true) { _ in }
     }
 }
 

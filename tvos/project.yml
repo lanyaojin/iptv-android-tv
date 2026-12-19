@@ -6,7 +6,7 @@ options:
 packages:
   KSPlayer:
     url: https://github.com/kingslay/KSPlayer
-    branch: main
+    exactVersion: 2.3.4
 targets:
   TelecomTV:
     type: application
