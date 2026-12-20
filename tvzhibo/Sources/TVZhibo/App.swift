@@ -1,0 +1,657 @@
+import SwiftUI
+import TVServices
+import UIKit
+
+@main
+struct TVZhiboApp: App {
+    init() {
+        URLCache.shared = URLCache(memoryCapacity: 16<<20, diskCapacity: 32<<20)
+        CacheJanitor.shared.start()
+    }
+    var body: some Scene { WindowGroup { ContentView() } }
+}
+
+
+// 主动自我清理（v24 立、1.2.5 加强）：软件运行期间定时巡检。
+// 1.2.7 用户定巡检改回每 5 分钟（1.2.5 的 2 分钟太频繁）；用量超上限四分之一
+// 提前清（原一半）；满 15 分钟无条件清 URL 缓存与临时目录旧文件
+// （原 30 分钟）。清理只删可重下的数据（截图/台标/订阅响应），
+// 不动频道、节目单与播放器，播放中清理不影响已建立的直播流。
+// 收到系统内存警告立即清内存缓存，防长播内存堆积被系统终止。
+// 界面不显示任何清理倒计时/计时提示（用户 2026-12-15 要求）。
+final class CacheJanitor {
+    static let shared = CacheJanitor()
+    private var timer: Timer?
+    private var lastFullClean = Date()
+    private init() {
+        NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification,
+                                               object: nil, queue: .main) { _ in
+            URLCache.shared.removeAllCachedResponses()
+        }
+    }
+    func start() {
+        guard timer == nil else { return }
+        lastFullClean = Date()
+        let t = Timer(timeInterval: 300, repeats: true) { [weak self] _ in self?.tick() }
+        t.tolerance = 15
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
+    }
+    private func tick() {
+        let cache = URLCache.shared
+        let overLimit = cache.currentMemoryUsage > (4 << 20) || cache.currentDiskUsage > (8 << 20)
+        let expired = Date().timeIntervalSince(lastFullClean) >= 900
+        guard overLimit || expired else { return }
+        cache.removeAllCachedResponses()
+        Self.pruneTemporaryFiles(olderThan: 900)
+        lastFullClean = Date()
+    }
+    private static func pruneTemporaryFiles(olderThan age: TimeInterval) {
+        let fm = FileManager.default
+        let cutoff = Date().addingTimeInterval(-age)
+        guard let items = try? fm.contentsOfDirectory(at: fm.temporaryDirectory,
+                                                      includingPropertiesForKeys: [.contentModificationDateKey]) else { return }
+        for item in items {
+            if let m = try? item.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+               m < cutoff { try? fm.removeItem(at: item) }
+        }
+    }
+}
+
+struct Source: Identifiable, Hashable {
+    var id: String { url.absoluteString }
+    let label: String
+    let url: URL
+}
+
+struct Channel: Identifiable, Hashable {
+    var id: String { name }
+    let name: String
+    let group: String
+    let logo: String?
+    var sources: [Source]
+    // 2.0.2 服务端 playable 字段：1905 补节目单的台无回看权，角标只对真可回看台显示
+    var playable: Bool = true
+    var url: URL { sources.first!.url }
+    // 当前节目截图（PVE 8085 抓帧，缓存120秒），失败回退台标
+    // 截图按分钟桶更新：只保留最新一帧，旧桶由 URLCache 上限(16MB内存/32MB磁盘)自动淘汰
+    func snapshotURL(bucket: Int) -> URL? {
+        for src in sources {
+            let a = src.url.absoluteString
+            if let r = a.range(of: "/rtp/") {
+                return URL(string: "http://192.168.6.2:8085/snap/rtp/" + String(a[r.upperBound...]) + "?t=\(bucket)")
+            }
+        }
+        return nil
+    }
+}
+
+struct ReplayItem: Identifiable, Hashable {
+    var id: String { url.absoluteString }
+    let channel: String
+    let title: String
+    let url: URL
+    // 标题形如 "12-13 08:00-09:30 节目名" 或 "08:00-09:30 节目名"
+    let start: Date?; let end: Date?; let program: String
+    init(channel: String, title: String, url: URL) {
+        self.channel = channel; self.title = title; self.url = url
+        let p = Self.parse(title); start = p.0; end = p.1; program = p.2
+    }
+    var isLive: Bool { if let a=start, let b=end { return a<=Date() && Date()<b }; return false }
+    var isPast: Bool { if let b=end { return b<=Date() }; return true }
+    // 1.2.8 日期简写：今天只显时分；昨天/前天/明天用相对日；
+    // 其余日期用 MM-dd。缩短时间列、消除与节目名重叠。
+    var displayTime: String {
+        guard let a = start, let b = end else { return "" }
+        let g = Self.fmt2
+        let cal = Calendar.current
+        let day = cal.dateComponents([.day], from: cal.startOfDay(for: Date()),
+                                     to: cal.startOfDay(for: a)).day ?? 0
+        let range = "\(g.string(from: a))-\(g.string(from: b))"
+        switch day {
+        case 0: return range
+        case -1: return "昨天 \(range)"
+        case -2: return "前天 \(range)"
+        case 1: return "明天 \(range)"
+        default: return "\(Self.fmt3.string(from: a)) \(range)"
+        }
+    }
+    static let fmt3: DateFormatter = { let f=DateFormatter(); f.dateFormat="MM-dd"; return f }()
+    static let fmt1: DateFormatter = { let f=DateFormatter(); f.dateFormat="MM-dd HH:mm"; return f }()
+    static let fmt2: DateFormatter = { let f=DateFormatter(); f.dateFormat="HH:mm"; return f }()
+    static func parse(_ t: String) -> (Date?, Date?, String) {
+        let cal = Calendar.current; let now = Date()
+        var raw = t
+        // 去掉标题开头的频道名，如 "CCTV-1HD 12-09 12:35-13:08 今日说法"
+        let toks = raw.split(separator: " ").map(String.init)
+        if toks.count > 3, !toks[0].contains(":"),
+           toks[1].range(of: "^\\d{2}-\\d{2}$", options: .regularExpression) != nil {
+            raw = toks.dropFirst().joined(separator: " ")
+        }
+        let parts = raw.split(separator: " ", maxSplits: 2).map(String.init)
+        func hm(_ s: String, day: Date) -> Date? {
+            let c = s.split(separator: ":").compactMap { Int($0) }
+            guard c.count == 2 else { return nil }
+            return cal.date(bySettingHour: c[0], minute: c[1], second: 0, of: day)
+        }
+        // MM-dd HH:mm-HH:mm 节目
+        if parts.count == 3, parts[0].contains("-"), parts[1].contains("-") {
+            let md = parts[0].split(separator: "-").compactMap { Int($0) }
+            let se = parts[1].split(separator: "-").map(String.init)
+            if md.count == 2, se.count == 2,
+               var day = cal.date(from: DateComponents(year: cal.component(.year, from: now), month: md[0], day: md[1])) {
+                if day > now.addingTimeInterval(86400) { day = cal.date(byAdding: .year, value: -1, to: day) ?? day }
+                var end = hm(se[1], day: day)
+                if let a = hm(se[0], day: day), let b = end, b < a { end = cal.date(byAdding: .day, value: 1, to: b) }
+                return (hm(se[0], day: day), end, parts[2])
+            }
+        }
+        // HH:mm-HH:mm 节目（按今天）
+        if parts.count >= 2, parts[0].contains("-"), parts[0].contains(":") {
+            let se = parts[0].split(separator: "-").map(String.init)
+            if se.count == 2 { return (hm(se[0], day: now), hm(se[1], day: now), parts.dropFirst().joined(separator: " ")) }
+        }
+        return (nil, nil, t)
+    }
+}
+
+@MainActor
+final class ChannelStore: ObservableObject {
+    @Published var channels: [Channel] = []
+    @Published var replay: [ReplayItem] = []
+    @Published var error: String?
+    @Published var loading = true
+
+    @Published var groups: [(String, [Channel])] = []
+    private var replayIndex: [String: [ReplayItem]] = [:]
+    private var programCache: [String: (cur: ReplayItem?, nxt: ReplayItem?)] = [:]
+    func rebuildIndexes() {
+        var order: [String] = []; var map: [String: [Channel]] = [:]
+        for c in channels {
+            if map[c.group] == nil { order.append(c.group) }
+            map[c.group, default: []].append(c)
+        }
+        groups = order.map { ($0, map[$0]!) }
+        replayIndex = Dictionary(grouping: replay) { Self.normalize($0.channel) }
+            .mapValues { $0.sorted { ($0.start ?? .distantPast) < ($1.start ?? .distantPast) } }
+        // 当前/下一节目只算一次，首页卡片渲染不再逐卡扫描回看表
+        // 1.2.5 EPG 日期校验：过期数据（服务端停更）不再冒充"正在播放"。
+        // 当前节目只认正在直播的；无直播信息时仅当最近一条是今天的才展示。
+        let todayStart = Calendar.current.startOfDay(for: Date())
+        programCache = Dictionary(channels.map { ch in
+            let items = replayIndex[Self.normalize(ch.name)] ?? []
+            let live = items.first(where: \.isLive)
+            let recentPast = items.last(where: \.isPast)
+            let cur = live ?? ((recentPast?.end ?? .distantPast) >= todayStart ? recentPast : nil)
+            return (ch.name, (cur, items.first { ($0.start ?? .distantPast) > Date() }))
+        }, uniquingKeysWith: { a, _ in a })
+    }
+    func replay(for channel: Channel) -> [ReplayItem] {
+        replayIndex[Self.normalize(channel.name)] ?? []
+    }
+    static func normalize(_ s: String) -> String {
+        s.replacingOccurrences(of: "-HD", with: "")
+         .replacingOccurrences(of: "HD", with: "")
+         .replacingOccurrences(of: "-", with: "")
+         .replacingOccurrences(of: " ", with: "")
+         .uppercased()
+    }
+    func sortedReplay(for channel: Channel) -> [ReplayItem] { replay(for: channel) }
+    func currentProgram(for channel: Channel) -> ReplayItem? { programCache[channel.name]?.cur }
+    func nextProgram(for channel: Channel) -> ReplayItem? { programCache[channel.name]?.nxt }
+
+    func load() async {
+        // 冷开机/唤醒后网络可能晚就绪：频道为空时自动重试（最多约 30 秒）
+        for attempt in 0..<6 {
+            await loadOnce()
+            if !channels.isEmpty { return }
+            if attempt < 5 { try? await Task.sleep(nanoseconds: 5_000_000_000) }
+        }
+    }
+    func loadOnce() async {
+        loading = true
+        // 1.2.5 进入提速：先拉频道出界面/进上次频道，节目单大列表（5600+行）
+        // 后台再拉，不再阻塞首屏约 2 秒。
+        async let aptv = fetch("http://192.168.6.2:8080/aptv.m3u")
+        async let multi = fetch("http://192.168.6.2:8080/iptv.m3u")
+        // 1.2.7 恢复超高清：电信源无 CCTV8K，靠 1905 内网源补充。
+        // 此前 tvOS 版从未融合 1905（安卓版手动填过），故 CCTV8超高清一直缺失。
+        let netURL = UserDefaults.standard.string(forKey: "net1905URL")
+            ?? "http://192.168.6.4:1905/interface.m3u"
+        async let net = fetch(netURL)
+        let (a, m, n) = await (aptv, multi, net)
+        var chans = Self.parseChannels(a ?? "")
+        // 2.0 频道归一化合并（移植 Nuvio IPTVChannelGrouping，中文规则+电信权重）：
+        // iptv.m3u 变体按归一化 key 并入（CCTV-1/CCTV1HD 同 key，CCTV5+ 独立）。
+        let variants = Dictionary(grouping: Self.parseChannels(m ?? "")) { ChannelGrouping.key($0.name) }
+        for i in chans.indices {
+            for v in variants[ChannelGrouping.key(chans[i].name)] ?? [] {
+                for s in v.sources where !chans[i].sources.contains(where: { $0.url == s.url }) {
+                    chans[i].sources.append(Source(label: v.group.isEmpty ? "备源" : v.group, url: s.url))
+                }
+            }
+            // 派生线路：GOP快切8086（上游8081转码，AAC+音量x3，画质音量与默认HD一致）/ 直连4022
+            if let first = chans[i].sources.first,
+               first.url.absoluteString.contains(":8081/") {
+                let gop = first.url.absoluteString.replacingOccurrences(of: ":8081/", with: ":8086/")
+                let direct = first.url.absoluteString.replacingOccurrences(of: ":8081/", with: ":4022/")
+                // v23 单播放器已证稳，GOP8086 回默认（关键帧缓存切台最快），
+                // 无首帧 2.5 秒自动降级 8081；8081 原默认降为备选保留。
+                if let u = URL(string: gop) { chans[i].sources.insert(Source(label: "GOP快切", url: u), at: 0) }
+                if let u = URL(string: direct) { chans[i].sources.append(Source(label: "直连原始", url: u)) }
+            }
+        }
+        // 2.0 1905 归一化合并替代硬编码补台：同名台成真备源（标签 1905），
+        // 电信源权重优先（本地组播稳、GOP 快切，primary 不被 1905 顶掉）；
+        // 电信没有的台仅超高清/4K/8K 补入央视组，不整表融合防重复台。
+        // 1905 不在线时静默跳过，电信台不受影响。
+        var byKey: [String: Int] = [:]
+        for (i, c) in chans.enumerated() { byKey[ChannelGrouping.key(c.name)] = i }
+        for c in Self.parseChannels(n ?? "") {
+            if let i = byKey[ChannelGrouping.key(c.name)] {
+                for s in c.sources where !chans[i].sources.contains(where: { $0.url == s.url }) {
+                    chans[i].sources.append(Source(label: "1905", url: s.url))
+                }
+            } else if ChannelGrouping.quality(c.name) >= 4 && c.name.uppercased().contains("CCTV") {  // 2.0.6 仅CCTV超高清补入央视，湖南/浙江/LoveNature等不再混入
+                byKey[ChannelGrouping.key(c.name)] = chans.count
+                chans.append(Channel(name: c.name, group: "央视", logo: c.logo,
+                                     sources: c.sources.map { Source(label: "1905", url: $0.url) },
+                                     playable: false))
+            }
+        }
+        // 2.0.5 源优先级（用户原则，全频道）：机顶盒高清 > 机顶盒SD > 1905高清 > 一般源。
+        // 稳定排序写死，不依赖各订阅合并顺序；GOP快切为机顶盒高清派生，仍默认。
+        func rank(_ src: Source) -> Int {
+            switch src.label {
+            case "GOP快切": return 0
+            case "默认", "HD", "4K": return 1
+            case "HD·备": return 2
+            case "SD": return 3
+            case "直连原始": return 4
+            case "1905": return 5
+            default: return 6
+            }
+        }
+        for i in chans.indices {
+            chans[i].sources = chans[i].sources.enumerated()
+                .sorted { (rank($0.element), $0.offset) < (rank($1.element), $1.offset) }
+                .map(\.element)
+        }
+        channels = chans
+        rebuildIndexes()
+        loading = false
+        if channels.isEmpty { error = "订阅加载失败，检查 PVE 8080 是否在线"; return }
+        // 节目单后台加载，到了再刷新索引（不阻塞进入）
+        await refreshGuide()
+        startGuideClock()
+    }
+    // 2.0 EPG 刷新退避（整搬 Nuvio IPTVGuideRefreshPolicy）：60s 时钟检查，
+    // 成功断粮前 2h 刷新钳制 [30分钟,12小时]，失败退避 2/5/15/30/60 分钟。
+    private var guidePolicy = GuideRefreshPolicy()
+    private var guideClock: Task<Void, Never>?
+    func refreshGuide() async {
+        if let t = await fetch("http://192.168.6.2:8082/tvod/list") {
+            replay = Self.parseReplay(t)
+            rebuildIndexes()
+            guidePolicy.succeeded(latestEnd: replayLatestDate)
+        } else {
+            guidePolicy.failed()
+        }
+    }
+    func startGuideClock() {
+        guard guideClock == nil else { return }
+        guideClock = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 60_000_000_000)
+                guard let self, self.guidePolicy.due else { continue }
+                await self.refreshGuide()
+            }
+        }
+    }
+    // 节目单数据最新日期（服务端停更时供界面提示过期）
+    var replayLatestDate: Date? { replay.compactMap(\.end).max() }
+    var replayIsStale: Bool {
+        guard let latest = replayLatestDate else { return false }
+        return latest < Calendar.current.startOfDay(for: Date())
+    }
+
+    func fetch(_ s: String) async -> String? {
+        guard let u = URL(string: s) else { return nil }
+        var req = URLRequest(url: u); req.timeoutInterval = 10
+        req.cachePolicy = .reloadIgnoringLocalCacheData  // 1.2.5 订阅/节目单永不吃本地缓存
+        guard let (d, _) = try? await URLSession.shared.data(for: req) else { return nil }
+        return String(decoding: d, as: UTF8.self)
+    }
+
+    static func parseChannels(_ text: String) -> [Channel] {
+        var result: [Channel] = []
+        var name = "", group = "", logo: String?; var playable = true
+        for raw in text.split(separator: "\n") {
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("#EXTINF") {
+                group = attr(line, "group-title") ?? ""
+                logo = attr(line, "tvg-logo")
+                playable = !["0", "false", "no"].contains((attr(line, "playable") ?? "1").lowercased())
+                name = line.split(separator: ",", maxSplits: 1).last.map(String.init) ?? ""
+            } else if line.hasPrefix("http"), let url = URL(string: line), !name.isEmpty {
+                let label = group.isEmpty ? "默认" : group
+                if let i = result.firstIndex(where: { $0.name == name && $0.group == group }) {
+                    result[i].sources.append(Source(label: label, url: url))
+                } else {
+                    result.append(Channel(name: name, group: group.isEmpty ? "其他" : group,
+                                          logo: logo, sources: [Source(label: "默认", url: url)], playable: playable))
+                }
+                name = ""
+            }
+        }
+        return result
+    }
+
+    static func parseReplay(_ text: String) -> [ReplayItem] {
+        var result: [ReplayItem] = []
+        var ch = "", title = ""
+        for raw in text.split(separator: "\n") {
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("#EXTINF") {
+                ch = attr(line, "tvg-name") ?? ""
+                title = line.split(separator: ",", maxSplits: 1).last.map(String.init) ?? ""
+            } else if line.hasPrefix("http"), let url = URL(string: line), !ch.isEmpty {
+                result.append(ReplayItem(channel: ch, title: title, url: url))
+                ch = ""
+            }
+        }
+        return result
+    }
+
+    static func attr(_ line: String, _ key: String) -> String? {
+        guard let r = line.range(of: "\(key)=\"") else { return nil }
+        let rest = line[r.upperBound...]
+        guard let end = rest.firstIndex(of: "\"") else { return nil }
+        return String(rest[..<end])
+    }
+}
+
+struct LogoView: View {
+    let logo: String?; let name: String; var w: CGFloat = 110; var h: CGFloat = 62
+    static let palette: [[Color]] = [
+        [Color(red: 0.20, green: 0.32, blue: 0.45), Color(red: 0.13, green: 0.22, blue: 0.32)],
+        [Color(red: 0.38, green: 0.26, blue: 0.45), Color(red: 0.26, green: 0.17, blue: 0.32)],
+        [Color(red: 0.48, green: 0.33, blue: 0.20), Color(red: 0.34, green: 0.22, blue: 0.13)],
+        [Color(red: 0.16, green: 0.40, blue: 0.32), Color(red: 0.10, green: 0.28, blue: 0.22)],
+        [Color(red: 0.25, green: 0.25, blue: 0.50), Color(red: 0.16, green: 0.16, blue: 0.36)],
+        [Color(red: 0.42, green: 0.20, blue: 0.24), Color(red: 0.30, green: 0.13, blue: 0.16)],
+    ]
+    var body: some View {
+        ZStack {
+            // 2.0 台标兜底 6 色品牌色底按台名 hash 取色（借鉴 Nuvio），
+            // 无台标的台也有辨识度；有台标时深底衬白标不糊。
+            RoundedRectangle(cornerRadius: 12)
+                .fill(LinearGradient(colors: Self.palette[name.unicodeScalars.reduce(0) { $0 + Int($1.value) } % Self.palette.count],
+                                     startPoint: .top, endPoint: .bottom))
+            RoundedRectangle(cornerRadius: 12)
+                .strokeBorder(.white.opacity(0.28), lineWidth: 1.5)
+            if let logo, let u = URL(string: logo) {
+                AsyncImage(url: u) { img in img.resizable().scaledToFit().padding(8) }
+                placeholder: { Text(name).font(.system(size: 25, weight: .semibold)).foregroundStyle(.white).lineLimit(1).minimumScaleFactor(0.45).padding(.horizontal, 6) }
+            } else {
+                Text(name).font(.system(size: 25, weight: .semibold)).foregroundStyle(.white).lineLimit(1).minimumScaleFactor(0.45).padding(.horizontal, 6)
+            }
+        }.frame(width: w, height: h)
+    }
+}
+
+
+// 2.0 深色统一 chips：selected 墨绿底白字；focused 白描边不放大
+// （借鉴 Nuvio 焦点描边，放大是墙面跳动/裁切元凶）。
+struct GroupChipStyle: ButtonStyle {
+    let selected: Bool
+    let focused: Bool
+    func makeBody(configuration: Configuration) -> some View {
+        return configuration.label
+            .foregroundStyle(.white)
+            .frame(width: 176, height: 64, alignment: .center)
+            .background(selected ? TVTheme.accent : Color.white.opacity(0.14))
+            .clipShape(Capsule())
+            .overlay(Capsule().strokeBorder(focused ? Color.white : Color.white.opacity(0.18),
+                                            lineWidth: focused ? 4 : 1.5))
+            .shadow(color: .black.opacity(focused ? 0.5 : 0.15), radius: focused ? 14 : 4, y: focused ? 6 : 2)
+            .animation(TVTheme.focusAnim, value: focused)
+    }
+}
+
+// 2.0 频道卡焦点：不放大，白描边 5pt+阴影（替代系统 .card 放大）
+struct ChannelCardStyle: ButtonStyle {
+    let focused: Bool
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .padding(12)
+            .background(TVTheme.cardBG)
+            .clipShape(RoundedRectangle(cornerRadius: TVTheme.Radius.card + 6))
+            .overlay(RoundedRectangle(cornerRadius: TVTheme.Radius.card + 6)
+                .strokeBorder(focused ? Color.white : Color.white.opacity(0.10),
+                              lineWidth: focused ? 5 : 1))
+            .shadow(color: .black.opacity(focused ? 0.55 : 0.2), radius: focused ? 18 : 6, y: 6)
+            .scaleEffect(configuration.isPressed ? 0.985 : 1.0)
+            .animation(TVTheme.focusAnim, value: focused)
+    }
+}
+
+struct ContentView: View {
+    @StateObject var store = ChannelStore()
+    @State var playing: Channel?
+    @State var selectedGroup: String?
+    @FocusState var focusedGroup: String?
+    @AppStorage("lastChannel") var lastChannel = ""
+    @State var pendingChannel = ""
+    @State var didAutoOpen = true // 0.1.0 bring-up: 不自动播放, 手动进台验播放
+    @State var snapBucket = Int(Date().timeIntervalSince1970 / 60)
+    @StateObject var library = LibraryStore.shared
+    @FocusState var focusedCard: String?
+    // 2.0.7 打开直达上次频道：冷启动有上次频道时只显启动页等频道表，
+    // 不先闪首页预览墙再跳播放；手动进台/退出回首页后 didAutoOpen 置真，
+    // 首页正常显示。频道不存在时 openLastChannel 清 lastChannel 回首页。
+    var splashPending: Bool {
+        playing == nil && !didAutoOpen && store.error == nil
+            && (!lastChannel.isEmpty || !pendingChannel.isEmpty)
+    }
+
+    var body: some View {
+        ZStack {
+            // 2.0.6 首页直播背景：上次频道最新截图铺满+轻模糊压暗，
+            // 不再纯黑单调；无上次频道/截图失败回退深色渐变。
+            LinearGradient(colors: [TVTheme.bg, TVTheme.bgDeep],
+                           startPoint: .top, endPoint: .bottom).ignoresSafeArea()
+            if let bgCh = store.channels.first(where: { $0.name == lastChannel }),
+               let bgURL = bgCh.snapshotURL(bucket: snapBucket) {
+                AsyncImage(url: bgURL) { phase in
+                    if let img = phase.image {
+                        img.resizable().scaledToFill().blur(radius: 18)
+                    }
+                }.ignoresSafeArea()
+                Color.black.opacity(0.42).ignoresSafeArea()
+            }
+            if store.loading || splashPending {
+                VStack(spacing: 30) {
+                    Text("电视直播").font(.system(size: 90, weight: .black)).foregroundStyle(.white)
+                    ProgressView().scaleEffect(1.6)
+                    Text("加载频道…").font(.title3.weight(.medium)).foregroundStyle(.white.opacity(0.62))
+                }
+            } else if let e = store.error, store.channels.isEmpty {
+                VStack(spacing: 24) {
+                    Text(e).font(.title2).foregroundStyle(.white)
+                    Button("重试") { Task { await store.load() } }
+                }
+            } else {
+                VStack(spacing: 18) {
+                    // 顶栏：分组 chips + 时钟（APTV 式）
+                    HStack(spacing: 10) {
+                        Text("电视直播").font(.system(size: 34, weight: .black)).fixedSize().foregroundStyle(.white)
+                        ForEach(store.groups, id: \.0) { g, chans in
+                            Button { selectedGroup = g } label: {
+                                HStack(spacing: 10) {
+                                    Text(g).font(.title3.weight(.bold)).lineLimit(1)
+                                    Text("\(chans.count)").font(.title3.weight(.semibold).monospacedDigit())
+                                        .foregroundStyle(.white.opacity(0.75))
+                                }
+                            }
+                            .buttonStyle(GroupChipStyle(selected: (selectedGroup ?? store.groups.first?.0) == g, focused: focusedGroup == g))
+                            .focused($focusedGroup, equals: g)
+                        }
+                        // 2.0 收藏/最近入口（借鉴 Nuvio）：常用台一键达；
+                        // 聚焦频道卡按 Play/Pause 键加/取消收藏。
+                        ForEach([("收藏", library.favorites.count), ("最近", library.recents.count)], id: \.0) { g, n in
+                            Button { selectedGroup = g } label: {
+                                HStack(spacing: 10) {
+                                    Text(g).font(.title3.weight(.bold)).lineLimit(1)
+                                    Text("\(n)").font(.title3.weight(.semibold).monospacedDigit())
+                                        .foregroundStyle(.white.opacity(0.75))
+                                }
+                            }
+                                .buttonStyle(GroupChipStyle(selected: selectedGroup == g, focused: focusedGroup == g))
+                                .focused($focusedGroup, equals: g)
+                        }
+                        Spacer()
+                        Text(Date.now, format: .dateTime.hour(.twoDigits(amPM: .omitted)).minute())
+                            .font(.title2.weight(.semibold).monospacedDigit()).foregroundStyle(.white)
+                            .lineLimit(1).fixedSize()
+                            .frame(width: 176, height: 64, alignment: .center)
+                            .background(.white.opacity(0.14)).clipShape(Capsule())
+                    }.padding(.horizontal, 40).padding(.top, 24)
+                    // 预览卡片墙
+                    ScrollView {
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 24), count: 5), spacing: 24) {
+                            ForEach(Array(currentChannels.enumerated()), id: \.element.id) { idx, ch in
+                                Button { didAutoOpen = true; playing = ch; lastChannel = ch.name; library.recordRecent(ch.name) } label: {
+                                    VStack(alignment: .leading, spacing: 8) {
+                                        // 2.0.3 预览统一16:9等高：截图源图比例不一，
+                                        // 用GeometryReader定框+scaledToFill裁切，禁止原图尺寸撑高卡片
+                                        GeometryReader { geo in
+                                            ZStack(alignment: .topLeading) {
+                                                RoundedRectangle(cornerRadius: 16)
+                                                    .fill(Color(white: 0.30))
+                                                if let snap = ch.snapshotURL(bucket: snapBucket) {
+                                                    AsyncImage(url: snap) { phase in
+                                                        if let img = phase.image {
+                                                            img.resizable().scaledToFill()
+                                                                .frame(width: geo.size.width, height: geo.size.height)
+                                                                .clipped()
+                                                        } else {
+                                                            LogoView(logo: ch.logo, name: ch.name, w: 210, h: 118)
+                                                                .frame(width: geo.size.width, height: geo.size.height)
+                                                        }
+                                                    }
+                                                } else {
+                                                    LogoView(logo: ch.logo, name: ch.name, w: 210, h: 118)
+                                                        .frame(width: geo.size.width, height: geo.size.height)
+                                                }
+                                                // 2.0.4 按示意图3：预览左下频道名、右下数字，半透明文字框
+                                                VStack {
+                                                    Spacer(minLength: 0)
+                                                    HStack(alignment: .bottom, spacing: 8) {
+                                                        Text(ch.name).font(.callout.weight(.semibold))
+                                                            .lineLimit(1).truncationMode(.tail)
+                                                            .padding(.horizontal, 10).padding(.vertical, 3)
+                                                            .background(.black.opacity(0.55)).foregroundStyle(.white)
+                                                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                                                            .frame(maxWidth: geo.size.width * 0.68, alignment: .leading)
+                                                        Spacer(minLength: 0)
+                                                        Text(String(format: "%03d", idx + 1))
+                                                            .font(.callout.bold().monospacedDigit())
+                                                            .padding(.horizontal, 10).padding(.vertical, 3)
+                                                            .background(.black.opacity(0.55)).foregroundStyle(.white)
+                                                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                                                    }
+                                                }.padding(12)
+                                            }
+                                            .frame(width: geo.size.width, height: geo.size.height)
+                                            .clipShape(RoundedRectangle(cornerRadius: 16))
+                                            .overlay(RoundedRectangle(cornerRadius: 16)
+                                                .strokeBorder(.white.opacity(0.35), lineWidth: 1))
+                                                                                }.frame(maxWidth: .infinity).aspectRatio(16/9, contentMode: .fit)
+                                        // 2.0.4 下方一行汉字节目名，半透明文字框，无时间无可回看
+                                        HStack(alignment: .center, spacing: 10) {
+                                            Text(store.currentProgram(for: ch)?.program ?? "—")
+                                                .font(.callout.weight(.semibold)).foregroundStyle(.white)
+                                                .lineLimit(1).truncationMode(.tail)
+                                                .padding(.horizontal, 10).padding(.vertical, 3)
+                                                .background(.black.opacity(0.55))
+                                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                                            Spacer(minLength: 0)
+                                            if library.isFavorite(ch.name) {
+                                                Image(systemName: "star.fill").foregroundStyle(.yellow)
+                                            }
+                                        }.padding(.horizontal, 8).frame(height: 40)
+                                        // 进度条固定占位，无节目数据也等高
+                                        ProgressBar(value: store.currentProgram(for: ch)?.progress ?? 0)
+                                            .padding(.horizontal, 8)
+                                            .opacity(store.currentProgram(for: ch)?.progress == nil ? 0 : 1)
+                                    }
+                                }.buttonStyle(ChannelCardStyle(focused: focusedCard == ch.name))
+                                .focused($focusedCard, equals: ch.name)
+                            }
+                        }.padding(.horizontal, 40).padding(.vertical, 18)
+                    }
+                }
+            }
+        }
+        .task { await store.load()
+            // 1.2.6 预览强制刷新：版本变化（刚装新版）立即通知系统重拉，
+            // 否则 10 分钟节流。旧版 30 分钟节流+固定图名，重启仍旧图。
+            let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
+            let lastVer = UserDefaults.standard.string(forKey: "topShelfVersion") ?? ""
+            let last = UserDefaults.standard.double(forKey: "topShelfRefresh")
+            if ver != lastVer || Date().timeIntervalSince1970 - last > 600 {
+                UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "topShelfRefresh")
+                UserDefaults.standard.set(ver, forKey: "topShelfVersion")
+                TVTopShelfContentProvider.topShelfContentDidChange()
+            }
+            openPending(); openLastChannel() }
+        .task { // 首页截图每分钟更新最新帧，播放中不刷省资源
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 60_000_000_000)
+                if playing == nil { snapBucket = Int(Date().timeIntervalSince1970 / 60) }
+            }
+        }
+        .onChange(of: store.channels.count) { _, n in
+            // 1.2.5 频道一到就进上次频道，不等节目单后台加载完
+            if n > 0 { openPending(); openLastChannel() }
+        }
+        .onOpenURL { url in
+            // Top Shelf 点击频道直达直播
+            pendingChannel = url.lastPathComponent.removingPercentEncoding ?? url.lastPathComponent
+            openPending()
+        }
+        .onPlayPauseCommand {
+            if playing == nil, let n = focusedCard { library.toggleFavorite(n) }
+        }
+        .fullScreenCover(item: $playing) { ch in
+            PlayerView(store: store, channel: ch, onExit: { didAutoOpen = true; playing = nil },
+                       onChannelChange: { lastChannel = $0.name; library.recordRecent($0.name) })
+        }
+    }
+    // 冷启动/被系统回收后重开：自动进上次频道直播（v7 只写 lastChannel 从不读）
+    func openLastChannel() {
+        // 自动恢复开（争议项保留）带校验：频道须存在且有可用源，坏状态清掉回首页防闪退循环
+        guard !didAutoOpen, playing == nil, pendingChannel.isEmpty, !lastChannel.isEmpty else { return }
+        guard let ch = store.channels.first(where: { $0.name == lastChannel }), !ch.sources.isEmpty else {
+            lastChannel = ""; return
+        }
+        didAutoOpen = true
+        playing = ch
+    }
+    func openPending() {
+        guard !pendingChannel.isEmpty,
+              let ch = store.channels.first(where: { $0.name == pendingChannel }) else { return }
+        playing = ch; lastChannel = ch.name; pendingChannel = ""
+    }
+    var currentChannels: [Channel] {
+        if selectedGroup == "收藏" {
+            return library.favorites.compactMap { n in store.channels.first { $0.name == n } }
+        }
+        if selectedGroup == "最近" {
+            return library.recents.compactMap { n in store.channels.first { $0.name == n } }
+        }
+        let g = selectedGroup ?? store.groups.first?.0
+        return store.groups.first(where: { $0.0 == g })?.1 ?? store.channels
+    }
+}

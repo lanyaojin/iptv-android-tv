@@ -1,0 +1,36 @@
+name: TVZhibo
+options:
+  bundleIdPrefix: com.ying
+  deploymentTarget:
+    tvOS: "17.0"
+packages:
+  KSPlayer:
+    url: https://github.com/kingslay/KSPlayer
+    exactVersion: 2.3.4
+targets:
+  TVZhibo:
+    type: application
+    platform: tvOS
+    sources:
+      - Sources/TVZhibo
+    dependencies:
+      - package: KSPlayer
+        product: KSPlayer
+    info:
+      path: Sources/TVZhibo/Info.plist
+      properties:
+        CFBundleDisplayName: 电视直播
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchStoryboardName: ""
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+        NSLocalNetworkUsageDescription: 连接家中 IPTV 服务器播放直播
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.ying.tvzhibo.tvos
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        TARGETED_DEVICE_FAMILY: "3"
+        SWIFT_VERSION: "5.0"
+        CODE_SIGNING_ALLOWED: "NO"
