@@ -1,2 +1,14 @@
-电视直播 uses KSPlayer by kingslay (https://github.com/kingslay/KSPlayer), GPL.
-Some mechanisms adapted from NuvioTVOS by bobsupra (https://github.com/bobsupra/NuvioTVOS), GPL-3.0.
+电视直播 (TVZhibo) third-party notices
+
+- VLCKit / libVLC by VideoLAN (https://github.com/videolan/vlckit),
+  via VLCKitSPM (https://github.com/rursache/VLCKitSPM), LGPL-2.1-or-later.
+- Dual-engine selection abstraction inspired by Leplayer
+  (https://github.com/leisurehuang/Leplayer), MIT License.
+  Copyright (c) Leplayer contributors. Permission is hereby granted, free of charge,
+  to any person obtaining a copy of this software and associated documentation
+  files, to deal in the Software without restriction, subject to including the
+  above copyright notice and this permission notice in all copies.
+- Some mechanisms adapted from NuvioTVOS by bobsupra
+  (https://github.com/bobsupra/NuvioTVOS), GPL-3.0.
+- EPG parsing approach referenced from Bro / Apple-TV-Player
+  (https://github.com/mikehouse/Apple-TV-Player), MIT License.

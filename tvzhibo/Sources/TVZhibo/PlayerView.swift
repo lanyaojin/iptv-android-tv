@@ -1,12 +1,9 @@
 import SwiftUI
 import UIKit
-import KSPlayer
+import AVFoundation
+import VLCKitSPM
 
 // MARK: - 主题（tvOS HIG + Liquid Glass）
-// tvOS 默认字号 29pt、最小 23pt；SF Pro 系统字体，字重只用 medium/semibold/bold。
-// 字色：primary 纯白 / secondary 白 0.82 / tertiary 白 0.72（深色材质上保证对比度），
-// 墨绿为唯一强调色，直播标记用低调灰绿不用大红。材质统一 ultraThinMaterial + 黑色压暗层
-// （clear 玻璃压亮画面时 HIG 建议约 35% 压暗；节目单按用户要求保持 90% 透明）。
 enum TVTheme {
     static let accent = Color(red: 0.08, green: 0.34, blue: 0.26)
     static let accentBright = Color(red: 0.25, green: 0.78, blue: 0.58)
@@ -24,166 +21,294 @@ enum TVTheme {
     static let focusAnim = Animation.easeOut(duration: 0.14)
 }
 
-// 2.2.0 KSPlayer 换内核版（用户令双版本对照）：播放内核由 VLCKit 换为
-// KSPlayer（kingslay/KSPlayer，GPL，APTV 同款 SDK，来源声明见仓库
-// LICENSE/NOTICE）。几何无状态：contentMode + 全屏 bounds 每帧重算，
-// 不保存上一台显示矩形，理论上无 CCTV11 相邻台缩一档问题。
-// UI/切台/降级/回看逻辑不变，仅播放层适配：类名保留 VLCView 减小改动面。
-// 双核：首选 KSMEPlayer（FFmpeg，兼容电信 MP2/组播转单播/576i），
-// 备选 KSAVPlayer（系统硬解）。低延迟参数对齐原 GOP 快切（250ms 缓存档）。
-enum KSStateShim { case playing, buffering, paused, error, stopped, loading }
-struct KSPlayerShim { var videoSize: CGSize; var state: KSStateShim }
+// MARK: - 双核播放层（0.1.3）
+// 根因修复：KSPlayer 2.3.4 的 FFmpeg/Metal 核在 tvOS 27.3 首帧闪退
+// （电信TV 2.2.0、电视直播 0.2.0 实证；VLCKit 版 2.1.1 正常）。
+// 本版彻底移除 KSPlayer，改 AVPlayer+VLCKit 双核：
+//   HLS（.m3u8，含 1905）→ AVPlayer 原生硬解；
+//   电信 MPEG-TS（GOP8086/转码8081/直连4022/回看）→ VLCKit（2.1.1 已实证逻辑）。
+// 双核抽象借鉴 Leplayer（leisurehuang/Leplayer，MIT，见 NOTICE）：
+// 按格式自动选核 + 设置手动覆盖，统一 play/pause/seek/首帧/断流回调接口。
+// VLCKit 几何沿用 2.1.1 实证方案：每次切台整组换 player+drawable（stop 状态下
+// 绑定）、首帧后全屏 bounds 几何重申，防 CCTV11 相邻台缩一档；播放中不换 drawable。
+enum EngineKind { case av, vlc }
+enum PlayStateShim { case playing, buffering, paused, error, stopped, loading }
+struct PlayerShim { var videoSize: CGSize; var state: PlayStateShim }
 
-final class VLCView: UIView, KSPlayerLayerDelegate {
-    private var ksLayer: KSPlayerLayer?
-    private var prevLayer: KSPlayerLayer?  // 0.2.0 旧台保留到新台首帧,切台不黑屏(APTV式无缝换台)
+final class VLCView: UIView {
+    // VLCKit 侧
+    private var vlcPlayer: VLCMediaPlayer?
+    private var previousVLC: VLCMediaPlayer?
+    private var videoView: UIView?
+    private var lastAppliedAspectMode: AspectMode?
+    // AVPlayer 侧
+    private var avPlayer: AVPlayer?
+    private var avLayer: AVPlayerLayer?
+    private var avItem: AVPlayerItem?
+
     private(set) var targetURL: URL?
+    private(set) var engine: EngineKind = .vlc
     private var switchTimer: Timer?
     private var watchdogTimer: Timer?
     private var stallNotified = false
     private var isPausedByUser = false
     private var playGeneration = 0
     private var firstFrameGen = -1
-    private var currentTime: TimeInterval = 0
-    private var lastState: KSPlayerState = .initialized
     var hasFirstFrame: Bool { firstFrameGen == playGeneration && playGeneration > 0 }
     var onFirstFrame: ((URL) -> Void)?
     var onStalled: ((URL) -> Void)?
     var enhanceQuality = false
     var enhanceFrame = false
     var aspectMode: AspectMode = .original
-    var player: KSPlayerShim {
-        let size = ksLayer?.player.naturalSize ?? .zero
-        let st: KSStateShim
-        switch lastState {
-        case .bufferFinished, .readyToPlay: st = isPausedByUser ? .paused : .playing
-        case .buffering, .preparing: st = .buffering
-        case .paused: st = .paused
-        case .error: st = .error
-        case .playedToTheEnd: st = .stopped
-        case .initialized: st = .loading
+
+    var player: PlayerShim {
+        switch engine {
+        case .vlc:
+            guard let p = vlcPlayer else { return PlayerShim(videoSize: .zero, state: .loading) }
+            let st: PlayStateShim
+            switch p.state {
+            case .playing: st = isPausedByUser ? .paused : .playing
+            case .buffering, .opening: st = .buffering
+            case .paused: st = .paused
+            case .error: st = .error
+            case .stopped, .ended: st = .stopped
+            default: st = .loading
+            }
+            return PlayerShim(videoSize: p.videoSize, state: st)
+        case .av:
+            guard let p = avPlayer, let item = avItem else { return PlayerShim(videoSize: .zero, state: .loading) }
+            let st: PlayStateShim
+            if item.status == .failed { st = .error }
+            else if isPausedByUser { st = .paused }
+            else if p.timeControlStatus == .playing { st = .playing }
+            else if item.status == .readyToPlay { st = .buffering }
+            else { st = .loading }
+            return PlayerShim(videoSize: item.presentationSize, state: st)
         }
-        return KSPlayerShim(videoSize: size, state: st)
     }
+
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .black
-        KSOptions.firstPlayerType = KSMEPlayer.self
-        KSOptions.secondPlayerType = KSAVPlayer.self
     }
     required init?(coder: NSCoder) { fatalError() }
+
     override func layoutSubviews() {
         super.layoutSubviews()
-        for sub in subviews { sub.frame = bounds }
+        videoView?.frame = bounds
+        if let videoView {
+            for sub in videoView.subviews where sub.frame != videoView.bounds {
+                sub.frame = videoView.bounds
+                sub.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            }
+        }
+        avLayer?.frame = bounds
     }
+
     func applyAspectMode() {
-        let mode: UIView.ContentMode
+        // AVPlayer：videoGravity 直接映射，几何无状态
+        if let avLayer {
+            switch aspectMode {
+            case .original: avLayer.videoGravity = .resizeAspect
+            case .stretch, .force169: avLayer.videoGravity = .resize
+            case .cropFill: avLayer.videoGravity = .resizeAspectFill
+            }
+            avLayer.frame = bounds
+        }
+        // VLCKit：去重三连写（2.1.1 实证，同模式只写一次）
+        guard let p = vlcPlayer, lastAppliedAspectMode != aspectMode else {
+            videoView?.frame = bounds; return
+        }
+        lastAppliedAspectMode = aspectMode
         switch aspectMode {
-        case .original: mode = .scaleAspectFit
-        case .stretch, .force169: mode = .scaleToFill
-        case .cropFill: mode = .scaleAspectFill
+        case .original:
+            p.videoAspectRatio = nil
+            p.setCropRatioWithNumerator(0, denominator: 0)
+        case .stretch, .force169:
+            p.setCropRatioWithNumerator(0, denominator: 0)
+            p.videoAspectRatio = "16:9"
+        case .cropFill:
+            p.videoAspectRatio = nil
+            p.setCropRatioWithNumerator(16, denominator: 9)
         }
-        ksLayer?.player.contentMode = mode
-        ksLayer?.player.view?.contentMode = mode
-        ksLayer?.player.view?.frame = bounds
+        p.scaleFactor = 0
+        videoView?.frame = bounds
     }
-    private func makeOptions() -> KSOptions {
-        let o = KSOptions()
-        // KSPlayer 2.3.4（钉版兼容 runner Xcode 16.4/Swift 6.1；main 需 6.2）
-        o.preferredForwardBufferDuration = 0.5
-        o.maxBufferDuration = 6.0
-        o.isSecondOpen = true  // 秒开:先出画再补缓冲
-        o.nobuffer = true
-        o.codecLowDelay = true
-        o.probesize = 200_000
-        o.maxAnalyzeDuration = 500_000
-        o.registerRemoteControll = false
-        o.autoDeInterlace = enhanceFrame
-        if enhanceQuality {
-            o.videoFilters = ["eq=contrast=1.08:brightness=0.02:saturation=1.10"]
+
+    // 2.1.1 几何重申：首帧后校正 drawable/vout 子视图到全屏并重写几何参数，
+    // 0.3s/0.8s 再各一次覆盖 vout 迟到创建；不换 drawable、不 stop。
+    private func forceGeometryReassert(gen: Int) {
+        guard engine == .vlc, gen == playGeneration, let videoView else { return }
+        let full = bounds.width > 0 ? bounds : (window?.bounds ?? UIScreen.main.bounds)
+        frame = full
+        videoView.frame = full
+        for sub in videoView.subviews {
+            sub.frame = videoView.bounds
+            sub.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            sub.contentMode = .scaleAspectFit
         }
-        return o
-    }
-    private func attachPlayerView() {
-        guard let pv = ksLayer?.player.view else { return }
-        if pv.superview !== self {
-            pv.frame = bounds
-            pv.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-            pv.backgroundColor = .clear  // 透明叠在旧台之上,首帧前不遮黑
-            if prevLayer != nil { pv.alpha = 0 }
-            addSubview(pv)
-        }
-        pv.frame = bounds
+        lastAppliedAspectMode = nil
         applyAspectMode()
+        videoView.frame = full
+        setNeedsLayout(); layoutIfNeeded()
+        for delay in [0.3, 0.8] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                guard let self, gen == self.playGeneration, self.engine == .vlc,
+                      let vv = self.videoView else { return }
+                let f = self.bounds.width > 0 ? self.bounds : full
+                vv.frame = f
+                for sub in vv.subviews {
+                    sub.frame = vv.bounds
+                    sub.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+                }
+                self.lastAppliedAspectMode = nil
+                self.applyAspectMode()
+                vv.frame = f
+                self.setNeedsLayout(); self.layoutIfNeeded()
+            }
+        }
     }
+
+    private func selectEngine(_ url: URL) -> EngineKind {
+        let mode = UserDefaults.standard.string(forKey: "coreMode") ?? "auto"
+        switch mode {
+        case "av": return .av
+        case "vlc", "me": return .vlc  // "me" 为 0.2.0 旧值（FFmpeg），迁移为 VLCKit
+        default:
+            return url.absoluteString.lowercased().contains(".m3u8") ? .av : .vlc
+        }
+    }
+
+    private func teardownEngines() {
+        vlcPlayer?.stop(); vlcPlayer = nil
+        previousVLC = nil
+        videoView?.removeFromSuperview(); videoView = nil
+        avPlayer?.pause(); avPlayer?.replaceCurrentItem(with: nil)
+        avPlayer = nil; avItem = nil
+        avLayer?.removeFromSuperlayer(); avLayer = nil
+    }
+
+    private func vlcMedia(_ url: URL) -> VLCMedia? {
+        guard let m = VLCMedia(url: url) else { return nil }
+        var opts: [String: Any] = ["network-caching": 250, "live-caching": 250, "file-caching": 250,
+                      "avcodec-hw": "videotoolbox", "skip-frames": 1,
+                      "clock-jitter": 0, "clock-synchro": 0,
+                      "deinterlace": enhanceFrame ? 1 : 0,
+                      "deinterlace-mode": "yadif"]
+        if enhanceQuality {
+            opts["video-filter"] = "adjust"
+            opts["adjust-contrast"] = "1.08"
+            opts["adjust-brightness"] = "1.02"
+            opts["adjust-saturation"] = "1.10"
+            opts["adjust-gamma"] = "0.95"
+        }
+        m.addOptions(opts)
+        return m
+    }
+
     func play(_ url: URL) {
-        if targetURL == url && ksLayer != nil { return }
+        if targetURL == url && (vlcPlayer != nil || avPlayer != nil) { return }
         targetURL = url
         playGeneration += 1
         let gen = playGeneration
         stallNotified = false
         isPausedByUser = false
-        currentTime = 0
         switchTimer?.invalidate(); switchTimer = nil
         watchdogTimer?.invalidate(); watchdogTimer = nil
-        // 0.2.0 选核(APTV逻辑):HLS走原生AVPlayer硬解;电信TS/GOP8086/转码8081/
-        // 直连4022/1905非HLS走FFmpeg(KSME)首选。0.1.0原生优先播TS探流失败
-        // 才回退FFmpeg,是长时间黑屏主因。设置可强制单核(coreMode)。
-        let coreMode = UserDefaults.standard.string(forKey: "coreMode") ?? "auto"
-        let isHLS = url.absoluteString.lowercased().contains(".m3u8")
-        if coreMode == "av" || (coreMode == "auto" && isHLS) {
-            KSOptions.firstPlayerType = KSAVPlayer.self; KSOptions.secondPlayerType = KSMEPlayer.self
-        } else {
-            KSOptions.firstPlayerType = KSMEPlayer.self; KSOptions.secondPlayerType = KSAVPlayer.self
+        engine = selectEngine(url)
+        switch engine {
+        case .vlc:
+            // 停 AV 侧；VLC 整组替换（旧 player 保留到首帧后释放防 dealloc 时序问题）
+            avPlayer?.pause(); avPlayer?.replaceCurrentItem(with: nil)
+            avPlayer = nil; avItem = nil
+            avLayer?.removeFromSuperlayer(); avLayer = nil
+            vlcPlayer?.stop()
+            previousVLC = vlcPlayer
+            let newView = UIView()
+            newView.backgroundColor = .black
+            newView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            newView.contentMode = .scaleAspectFit
+            newView.frame = bounds
+            videoView?.removeFromSuperview()
+            videoView = newView
+            addSubview(newView)
+            let p = VLCMediaPlayer()
+            p.drawable = newView
+            vlcPlayer = p
+            lastAppliedAspectMode = nil
+            applyAspectMode()
+            newView.frame = bounds
+            p.media = vlcMedia(url)
+            p.play()
+        case .av:
+            vlcPlayer?.stop(); vlcPlayer = nil; previousVLC = nil
+            videoView?.removeFromSuperview(); videoView = nil
+            avLayer?.removeFromSuperlayer()
+            let item = AVPlayerItem(url: url)
+            item.preferredForwardBufferDuration = 1.0
+            let p = AVPlayer(playerItem: item)
+            p.automaticallyWaitsToMinimizeStalling = true
+            let layer = AVPlayerLayer(player: p)
+            layer.frame = bounds
+            layer.backgroundColor = UIColor.black.cgColor
+            self.layer.addSublayer(layer)
+            avPlayer = p; avItem = item; avLayer = layer
+            applyAspectMode()
+            p.play()
         }
-        // 旧台不立即停:保留画面垫底,新台首帧后才释放,换台不黑屏
-        prevLayer?.stop(); prevLayer = ksLayer; prevLayer?.pause()  // 冻住旧画面垫底,停旧音频防双声
-        if prevLayer == nil { for sub in subviews { sub.removeFromSuperview() } }
-        let newLayer = KSPlayerLayer(url: url, options: makeOptions(), delegate: self)
-        ksLayer = newLayer
-        attachPlayerView()
-        newLayer.play()
         startSwitchTimer(url, gen: gen)
     }
+
+    private func isPlayingNow() -> (playing: Bool, size: CGSize, failed: Bool) {
+        switch engine {
+        case .vlc:
+            guard let p = vlcPlayer else { return (false, .zero, false) }
+            return (p.isPlaying, p.videoSize, p.state == .error || p.state == .stopped)
+        case .av:
+            guard let p = avPlayer, let item = avItem else { return (false, .zero, false) }
+            return (p.timeControlStatus == .playing, item.presentationSize, item.status == .failed)
+        }
+    }
+
     private func startSwitchTimer(_ url: URL, gen: Int) {
         var waited = 0.0
+        var errorWaited = 0.0
         var firstFrameHits = 0
         switchTimer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] t in
             guard let self, self.targetURL == url, self.playGeneration == gen else { t.invalidate(); return }
             waited += 0.05
-            self.attachPlayerView()
-            let size = self.ksLayer?.player.naturalSize ?? .zero
-            let playing = self.ksLayer?.player.isPlaying ?? false
-            if waited >= 0.35 && playing && size.width > 0 { firstFrameHits += 1 } else { firstFrameHits = 0 }
+            let s = self.isPlayingNow()
+            // 首帧防假阳性：至少 0.35s 且连续 3 次采样 playing+有尺寸
+            if waited >= 0.35 && s.playing && s.size.width > 0 { firstFrameHits += 1 } else { firstFrameHits = 0 }
             if firstFrameHits >= 3 {
                 t.invalidate(); self.switchTimer = nil
                 self.firstFrameGen = gen
-                if let pv = self.ksLayer?.player.view {
-                    UIView.animate(withDuration: 0.18) { pv.alpha = 1 }
-                }
-                self.prevLayer?.stop(); self.prevLayer = nil
-                for sub in self.subviews where sub !== self.ksLayer?.player.view { sub.removeFromSuperview() }
-                self.applyAspectMode()
+                self.previousVLC = nil
+                self.forceGeometryReassert(gen: gen)
                 self.onFirstFrame?(url)
                 self.startWatchdog(url, gen: gen)
                 return
             }
+            if s.failed { errorWaited += 0.05 } else { errorWaited = 0 }
             let connectTimeout = url.absoluteString.contains(":8086/") ? 2.5 : 4.0
-            if waited > connectTimeout && !self.stallNotified {
+            if (waited > connectTimeout || errorWaited > 1.0) && !self.stallNotified {
                 self.stallNotified = true
                 t.invalidate(); self.switchTimer = nil
                 self.onStalled?(url)
             }
         }
     }
+
+    // 断流看门狗（设计参考 Telly-johnpc）：首帧后持续采样活性，
+    // 连续约 6s 无 playing+尺寸判定断流，交上层备源/退避重试。
     private func startWatchdog(_ url: URL, gen: Int) {
         watchdogTimer?.invalidate()
         var badWaited = 0.0
         watchdogTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] t in
             guard let self, self.targetURL == url, self.playGeneration == gen else { t.invalidate(); return }
             if self.isPausedByUser { t.invalidate(); return }
-            let size = self.ksLayer?.player.naturalSize ?? .zero
-            if (self.ksLayer?.player.isPlaying ?? false) && size.width > 0 { badWaited = 0; return }
+            let s = self.isPlayingNow()
+            if s.playing && s.size.width > 0 { badWaited = 0; return }
             badWaited += 0.5
             if badWaited > 6.0 && !self.stallNotified {
                 self.stallNotified = true
@@ -192,25 +317,8 @@ final class VLCView: UIView, KSPlayerLayerDelegate {
             }
         }
     }
-    // KSPlayerLayerDelegate
-    func player(layer: KSPlayerLayer, state: KSPlayerState) {
-        guard layer === ksLayer else { return }  // 旧台垫底层的回调不干扰新台状态机
-        lastState = state
-        attachPlayerView()
-        if state == .error, let url = targetURL, !stallNotified, !hasFirstFrame {
-            stallNotified = true
-            switchTimer?.invalidate(); switchTimer = nil
-            onStalled?(url)
-        }
-    }
-    func player(layer: KSPlayerLayer, currentTime: TimeInterval, totalTime: TimeInterval) {
-        self.currentTime = currentTime
-    }
-    func player(layer: KSPlayerLayer, finish error: Error?) {
-        if error != nil { player(layer: layer, state: .error) }
-    }
-    func player(layer: KSPlayerLayer, bufferedCount: Int, consumeTime: TimeInterval) {}
-    // 相邻预热：只预热服务端 GOP 缓存，不解码（同 VLCKit 版）
+
+    // 相邻预热：只预热服务端 GOP 缓存，不解码
     private var preloadTasks: [URLSessionDataTask] = []
     func preload(_ urls: [URL]) {
         preloadTasks.forEach { $0.cancel() }; preloadTasks = []
@@ -228,23 +336,30 @@ final class VLCView: UIView, KSPlayerLayerDelegate {
         switchTimer?.invalidate(); switchTimer = nil
         watchdogTimer?.invalidate(); watchdogTimer = nil
         targetURL = nil; isPausedByUser = false
-        ksLayer?.stop(); ksLayer = nil
-        prevLayer?.stop(); prevLayer = nil
-        for sub in subviews { sub.removeFromSuperview() }
+        lastAppliedAspectMode = nil
+        teardownEngines()
     }
     func setPaused(_ paused: Bool) {
         isPausedByUser = paused
         if paused {
             watchdogTimer?.invalidate(); watchdogTimer = nil
-            ksLayer?.pause()
+            vlcPlayer?.pause(); avPlayer?.pause()
         } else {
-            ksLayer?.play()
+            vlcPlayer?.play(); avPlayer?.play()
             if let url = targetURL { stallNotified = false; startWatchdog(url, gen: playGeneration) }
         }
     }
     func togglePause() { setPaused(!isPausedByUser) }
     func seek(_ seconds: Double) {
-        ksLayer?.seek(time: max(0, currentTime + seconds), autoPlay: true) { _ in }
+        switch engine {
+        case .vlc:
+            if seconds >= 0 { vlcPlayer?.jumpForward(seconds) } else { vlcPlayer?.jumpBackward(-seconds) }
+        case .av:
+            guard let p = avPlayer else { return }
+            let cur = CMTimeGetSeconds(p.currentTime())
+            guard cur.isFinite else { return }
+            p.seek(to: CMTime(seconds: max(0, cur + seconds), preferredTimescale: 600))
+        }
     }
 }
 
@@ -918,7 +1033,7 @@ struct PlayerView: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("播放内核").font(.callout.weight(.semibold)).foregroundStyle(TVTheme.primary)
             HStack(spacing: 12) {
-                ForEach([("auto","自动"),("me","FFmpeg"),("av","原生")], id: \.0) { mode, label in
+                ForEach([("auto","自动"),("vlc","VLCKit"),("av","原生")], id: \.0) { mode, label in
                     Button { coreModeRaw = mode; vlcHolder.view.forceReplay(currentURL) } label: {
                         HStack(spacing: 6) {
                             Text(label).font(.callout.weight(.semibold)).foregroundStyle(rowFG("core:\(mode)")).lineLimit(1)
