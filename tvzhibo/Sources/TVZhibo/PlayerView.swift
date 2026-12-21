@@ -36,6 +36,7 @@ struct KSPlayerShim { var videoSize: CGSize; var state: KSStateShim }
 
 final class VLCView: UIView, KSPlayerLayerDelegate {
     private var ksLayer: KSPlayerLayer?
+    private var prevLayer: KSPlayerLayer?  // 0.2.0 旧台保留到新台首帧,切台不黑屏(APTV式无缝换台)
     private(set) var targetURL: URL?
     private var switchTimer: Timer?
     private var watchdogTimer: Timer?
@@ -67,8 +68,8 @@ final class VLCView: UIView, KSPlayerLayerDelegate {
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .black
-        KSOptions.firstPlayerType = KSAVPlayer.self
-        KSOptions.secondPlayerType = KSMEPlayer.self
+        KSOptions.firstPlayerType = KSMEPlayer.self
+        KSOptions.secondPlayerType = KSAVPlayer.self
     }
     required init?(coder: NSCoder) { fatalError() }
     override func layoutSubviews() {
@@ -89,12 +90,13 @@ final class VLCView: UIView, KSPlayerLayerDelegate {
     private func makeOptions() -> KSOptions {
         let o = KSOptions()
         // KSPlayer 2.3.4（钉版兼容 runner Xcode 16.4/Swift 6.1；main 需 6.2）
-        o.preferredForwardBufferDuration = 1.0
-        o.maxBufferDuration = 4.0
+        o.preferredForwardBufferDuration = 0.5
+        o.maxBufferDuration = 6.0
+        o.isSecondOpen = true  // 秒开:先出画再补缓冲
         o.nobuffer = true
         o.codecLowDelay = true
-        o.probesize = 500_000
-        o.maxAnalyzeDuration = 1_000_000
+        o.probesize = 200_000
+        o.maxAnalyzeDuration = 500_000
         o.registerRemoteControll = false
         o.autoDeInterlace = enhanceFrame
         if enhanceQuality {
@@ -105,10 +107,10 @@ final class VLCView: UIView, KSPlayerLayerDelegate {
     private func attachPlayerView() {
         guard let pv = ksLayer?.player.view else { return }
         if pv.superview !== self {
-            for sub in subviews { sub.removeFromSuperview() }
             pv.frame = bounds
             pv.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-            pv.backgroundColor = .black
+            pv.backgroundColor = .clear  // 透明叠在旧台之上,首帧前不遮黑
+            if prevLayer != nil { pv.alpha = 0 }
             addSubview(pv)
         }
         pv.frame = bounds
@@ -124,8 +126,19 @@ final class VLCView: UIView, KSPlayerLayerDelegate {
         currentTime = 0
         switchTimer?.invalidate(); switchTimer = nil
         watchdogTimer?.invalidate(); watchdogTimer = nil
-        ksLayer?.stop()
-        for sub in subviews { sub.removeFromSuperview() }
+        // 0.2.0 选核(APTV逻辑):HLS走原生AVPlayer硬解;电信TS/GOP8086/转码8081/
+        // 直连4022/1905非HLS走FFmpeg(KSME)首选。0.1.0原生优先播TS探流失败
+        // 才回退FFmpeg,是长时间黑屏主因。设置可强制单核(coreMode)。
+        let coreMode = UserDefaults.standard.string(forKey: "coreMode") ?? "auto"
+        let isHLS = url.absoluteString.lowercased().contains(".m3u8")
+        if coreMode == "av" || (coreMode == "auto" && isHLS) {
+            KSOptions.firstPlayerType = KSAVPlayer.self; KSOptions.secondPlayerType = KSMEPlayer.self
+        } else {
+            KSOptions.firstPlayerType = KSMEPlayer.self; KSOptions.secondPlayerType = KSAVPlayer.self
+        }
+        // 旧台不立即停:保留画面垫底,新台首帧后才释放,换台不黑屏
+        prevLayer?.stop(); prevLayer = ksLayer; prevLayer?.pause()  // 冻住旧画面垫底,停旧音频防双声
+        if prevLayer == nil { for sub in subviews { sub.removeFromSuperview() } }
         let newLayer = KSPlayerLayer(url: url, options: makeOptions(), delegate: self)
         ksLayer = newLayer
         attachPlayerView()
@@ -145,6 +158,11 @@ final class VLCView: UIView, KSPlayerLayerDelegate {
             if firstFrameHits >= 3 {
                 t.invalidate(); self.switchTimer = nil
                 self.firstFrameGen = gen
+                if let pv = self.ksLayer?.player.view {
+                    UIView.animate(withDuration: 0.18) { pv.alpha = 1 }
+                }
+                self.prevLayer?.stop(); self.prevLayer = nil
+                for sub in self.subviews where sub !== self.ksLayer?.player.view { sub.removeFromSuperview() }
                 self.applyAspectMode()
                 self.onFirstFrame?(url)
                 self.startWatchdog(url, gen: gen)
@@ -176,6 +194,7 @@ final class VLCView: UIView, KSPlayerLayerDelegate {
     }
     // KSPlayerLayerDelegate
     func player(layer: KSPlayerLayer, state: KSPlayerState) {
+        guard layer === ksLayer else { return }  // 旧台垫底层的回调不干扰新台状态机
         lastState = state
         attachPlayerView()
         if state == .error, let url = targetURL, !stallNotified, !hasFirstFrame {
@@ -210,6 +229,7 @@ final class VLCView: UIView, KSPlayerLayerDelegate {
         watchdogTimer?.invalidate(); watchdogTimer = nil
         targetURL = nil; isPausedByUser = false
         ksLayer?.stop(); ksLayer = nil
+        prevLayer?.stop(); prevLayer = nil
         for sub in subviews { sub.removeFromSuperview() }
     }
     func setPaused(_ paused: Bool) {
@@ -334,15 +354,15 @@ struct PlayerView: View {
             // v19 最后一帧遮黑：单播放器切台 stop 后黑屏，用上一台/当前台最新截图全屏垫底
             if connecting, let frame = lastFrameURL ?? channel.snapshotURL(bucket: Int(Date().timeIntervalSince1970 / 60)) {
                 AsyncImage(url: frame) { phase in
-                    if let img = phase.image { img.resizable().scaledToFill() } else { Color.black }
-                }.ignoresSafeArea().overlay(Color.black.opacity(0.12).ignoresSafeArea())
+                    if let img = phase.image { img.resizable().scaledToFill() } else { Color.clear }
+                }.ignoresSafeArea()  // 0.2.0 快照未到不盖黑底遮住已出画面
             }
             // 2.0 zap 横幅（移植 Nuvio PlayerLiveZapBanner）：换台按键瞬间弹
             // 目标台，停留 3.5s 淡出；底部 OSD 保留给 select 唤出。
             if showZap && panel == .none && replayItem == nil { zapBanner }
             // 首帧未到：连接提示而非纯黑屏。2.0 缓冲提示 1.25s 门槛
             // （借鉴 Nuvio 分级延迟上屏），短暂抖动不弹提示打扰观看。
-            if connecting && panel == .none && Date().timeIntervalSince(connectingSince) > 1.25 {
+            if connecting && panel == .none && Date().timeIntervalSince(connectingSince) > 0.8 {
                 VStack(spacing: 24) {
                     LogoView(logo: channel.logo, name: channel.name, w: 168, h: 96)
                     ProgressView().scaleEffect(1.4).tint(.white)
@@ -877,6 +897,7 @@ struct PlayerView: View {
                             }
                         }
                     }
+                    coreModePicker
                     enhanceToggle("画质增强", "对比 · 饱和", $enhanceQuality)
                     enhanceToggle("帧率增强", "去隔行", $enhanceFrame)
                 }
@@ -892,6 +913,22 @@ struct PlayerView: View {
         .transition(.scale(scale: 0.90, anchor: .topTrailing).combined(with: .opacity))
     }
 
+    @AppStorage("coreMode") var coreModeRaw = "auto"
+    var coreModePicker: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("播放内核").font(.callout.weight(.semibold)).foregroundStyle(TVTheme.primary)
+            HStack(spacing: 12) {
+                ForEach([("auto","自动"),("me","FFmpeg"),("av","原生")], id: \.0) { mode, label in
+                    Button { coreModeRaw = mode; vlcHolder.view.forceReplay(currentURL) } label: {
+                        HStack(spacing: 6) {
+                            Text(label).font(.callout.weight(.semibold)).foregroundStyle(rowFG("core:\(mode)")).lineLimit(1)
+                            if coreModeRaw == mode { Image(systemName: "checkmark.circle.fill").foregroundStyle(TVTheme.accent) }
+                        }.frame(width: 170, height: 52).background(rowGlass("core:\(mode)")).clipShape(Capsule())
+                    }.buttonStyle(RowButtonStyle()).focused($focus, equals: "core:\(mode)")
+                }
+            }
+        }
+    }
     func enhanceToggle(_ title: String, _ desc: String, _ binding: Binding<Bool>) -> some View {
         Button {
             binding.wrappedValue.toggle()
