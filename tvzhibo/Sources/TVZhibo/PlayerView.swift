@@ -65,15 +65,14 @@ final class VLCView: UIView {
         switch engine {
         case .vlc:
             guard let p = vlcPlayer else { return PlayerShim(videoSize: .zero, state: .loading) }
+            // 只用 2.1.1 已实证的 VLCKit 4 alpha 状态值，避免枚举差异编译失败
             let st: PlayStateShim
-            switch p.state {
-            case .playing: st = isPausedByUser ? .paused : .playing
-            case .buffering, .opening: st = .buffering
-            case .paused: st = .paused
-            case .error: st = .error
-            case .stopped, .ended: st = .stopped
-            default: st = .loading
-            }
+            if p.state == .playing { st = isPausedByUser ? .paused : .playing }
+            else if p.state == .buffering { st = .buffering }
+            else if p.state == .paused { st = .paused }
+            else if p.state == .error { st = .error }
+            else if p.state == .stopped { st = .stopped }
+            else { st = .loading }
             return PlayerShim(videoSize: p.videoSize, state: st)
         case .av:
             guard let p = avPlayer, let item = avItem else { return PlayerShim(videoSize: .zero, state: .loading) }
