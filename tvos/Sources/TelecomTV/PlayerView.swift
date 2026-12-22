@@ -1,6 +1,6 @@
 import SwiftUI
 import UIKit
-import KSPlayer
+import VLCKitSPM
 
 // MARK: - 主题（tvOS HIG + Liquid Glass）
 // tvOS 默认字号 29pt、最小 23pt；SF Pro 系统字体，字重只用 medium/semibold/bold。
@@ -13,145 +13,255 @@ enum TVTheme {
     static let primary = Color.white
     static let secondary = Color.white.opacity(0.82)
     static let tertiary = Color.white.opacity(0.72)
-    static let live = Color(red: 0.32, green: 0.42, blue: 0.40)
+    static let live = Color(red: 0.32, green: 0.42, blue: 0.40)  // v24 低调灰绿，弃鲜艳大红（GOP快切胶囊/直播标记）
+    // 2.0 令牌层（思路借鉴 NuvioTVOS）：全 App 一套深色底/圆角/动效，
+    // 消除浅色墙+深色面板+OSD 三套视觉语言并存。
     static let bg = Color(red: 0.07, green: 0.08, blue: 0.10)
     static let bgDeep = Color(red: 0.04, green: 0.05, blue: 0.07)
     static let cardBG = Color.white.opacity(0.07)
-    static let rowBGFlat = Color.white.opacity(0.07)
+    static let rowBGFlat = Color.white.opacity(0.07)       // 玻璃分级：行卡平填防叠玻璃
     static let rowBGFlat2 = Color.white.opacity(0.18)
     enum Radius { static let panel: CGFloat = 32; static let hud: CGFloat = 24
                   static let card: CGFloat = 16; static let row: CGFloat = 14 }
     static let focusAnim = Animation.easeOut(duration: 0.14)
 }
 
-// 2.2.0 KSPlayer 换内核版（用户令双版本对照）：播放内核由 VLCKit 换为
-// KSPlayer（kingslay/KSPlayer，GPL，APTV 同款 SDK，来源声明见仓库
-// LICENSE/NOTICE）。几何无状态：contentMode + 全屏 bounds 每帧重算，
-// 不保存上一台显示矩形，理论上无 CCTV11 相邻台缩一档问题。
-// UI/切台/降级/回看逻辑不变，仅播放层适配：类名保留 VLCView 减小改动面。
-// 双核：首选 KSMEPlayer（FFmpeg，兼容电信 MP2/组播转单播/576i），
-// 备选 KSAVPlayer（系统硬解）。低延迟参数对齐原 GOP 快切（250ms 缓存档）。
-enum KSStateShim { case playing, buffering, paused, error, stopped, loading }
-struct KSPlayerShim { var videoSize: CGSize; var state: KSStateShim }
-
-final class VLCView: UIView, KSPlayerLayerDelegate {
-    private var ksLayer: KSPlayerLayer?
+final class VLCView: UIView {
+    // v18 单播放器验证：只保留一个 VLCMediaPlayer 和一个 drawable。
+    // v17 去 GOP 后切台仍闪退，隔离双播放器并发 stop/media/play、旧台延迟释放、
+    // standby 首帧切换等变量；代价是切台会短暂黑屏/连接卡，先保稳定。
+    // 2.1.0 C 整组替换（小盒全量）：每次切台 stop 后新建 player+drawable，
+    // 播放前绑定，旧 vout/place 随旧 player 一起销毁，不再跨台残留递缩。
+    // drawable 只在 stop 状态下、play 之前更换（2.0.7 是播放中途换才黑屏）。
+    private var singlePlayer = VLCMediaPlayer()
+    private var previousPlayer: VLCMediaPlayer?
+    private var videoView = UIView()
+    private var lastAspectKey = ""
     private(set) var targetURL: URL?
     private var switchTimer: Timer?
     private var watchdogTimer: Timer?
     private var stallNotified = false
     private var isPausedByUser = false
     private var playGeneration = 0
+    private var pendingWork: DispatchWorkItem?
+    var player: VLCMediaPlayer { singlePlayer }
+    // 2.1.0 首帧防假阳性（小盒 S1）：不再直接读 videoSize（可能是上一台残留），
+    // 只认当前 generation 经 switch timer 多次采样确认后置位的标记。
     private var firstFrameGen = -1
-    private var currentTime: TimeInterval = 0
-    private var lastState: KSPlayerState = .initialized
     var hasFirstFrame: Bool { firstFrameGen == playGeneration && playGeneration > 0 }
     var onFirstFrame: ((URL) -> Void)?
+    // 2.0 display criteria 去重（借鉴 Nuvio）：同格式换台不重写 criteria，
+    // 减少 HDMI 重新协商黑闪；仅分辨率档变化时才更新。
+    private var lastCriteriaKey = ""
+    func applyCriteriaIfChanged(width: Int, height: Int) {
+        guard width > 0, height > 0 else { return }
+        let key = height >= 2160 ? "4k" : (height >= 720 ? "hd" : "sd")
+        guard key != lastCriteriaKey else { return }
+        lastCriteriaKey = key
+        // 注：不实际写 preferredDisplayCriteria——电信台同为 1080i50 SDR，
+        // 系统默认模式已匹配，强写反而触发 HDMI 重新协商黑闪；
+        // 去重守卫保证同格式换台零 criteria 写入（借鉴 Nuvio 策略）。
+    }
     var onStalled: ((URL) -> Void)?
     var enhanceQuality = false
     var enhanceFrame = false
-    var aspectMode: AspectMode = .original
-    var player: KSPlayerShim {
-        let size = ksLayer?.player.naturalSize ?? .zero
-        let st: KSStateShim
-        switch lastState {
-        case .bufferFinished, .readyToPlay: st = isPausedByUser ? .paused : .playing
-        case .buffering, .preparing: st = .buffering
-        case .paused: st = .paused
-        case .error: st = .error
-        case .playedToTheEnd: st = .stopped
-        case .initialized: st = .loading
-        }
-        return KSPlayerShim(videoSize: size, state: st)
-    }
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .black
-        KSOptions.firstPlayerType = KSMEPlayer.self
-        KSOptions.secondPlayerType = KSAVPlayer.self
+        videoView.backgroundColor = .black
+        videoView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        videoView.contentMode = .scaleAspectFit
+        addSubview(videoView)
+        singlePlayer.drawable = videoView
+        resetVideoGeometry()
+    }
+    // 2.0.8 紧急修复（2.0.7 回归）：2.0.7 在首帧后、播放中途换新 drawable
+    // 强制 vout 重建，VLCKit tvOS 播放中换 drawable 不重新挂载视频输出，
+    // 新 view 永远黑屏、音频照常（CCTV11 切台全黑有声实测）。
+    // 铁律：drawable 一生只绑一次，永不中途更换（v18 单 drawable 稳定性）。
+    // 几何只走参数：每次换台清旧台 aspect/crop、scaleFactor=0（fit），
+    // 首帧后再按用户画面比例模式重申一遍（vout 创建时可能重置参数），
+    // 全程不碰 drawable，黑屏与小画面两个问题都不再触发。
+    // 720×576 标清源（如 CCTV11）原始比例即 4:3 左右黑边，非源故障；
+    // 想要全屏用下面画面比例模式（拉伸/裁剪/16:9）。
+    var aspectMode: AspectMode = .original
+    // 2.0.9 D1 去重三连写（小盒审核）：aspect/crop/scaleFactor 三连写每次都
+    // 触发 vout place 重算，2.0.8 在 init/play/首帧/onAppear 反复写同一组值，
+    // 把已缩小矩形固化递缩。去重：同模式只写一次；仅模式变化或 stop 重建
+    // vout 后（lastApplied=nil）才重写。首帧/onAppear 调用自动变 no-op。
+    private var lastAppliedAspectMode: AspectMode?
+    // 2.0.9 B DAR 变化 stop 重建：按 URL 学习 DAR 档（720x576 编码比1.25
+    // vs 1920x1080 比1.78，阈值1.5），同档无 stop 快切保 GOP 速度，
+    // 异档 stop 销毁旧 vout 再播，新 place 按全窗口算，不再递缩。
+    private var lastDARBucket: String?
+    private var darCache: [String: String] = [:]
+    private var darRebuiltGen: Int?
+    private func darBucket(width: CGFloat, height: CGFloat) -> String? {
+        guard width > 0, height > 0 else { return nil }
+        return (width / height) < 1.5 ? "sd43" : "hd169"
+    }
+    func resetVideoGeometry() { applyAspectMode() }
+    func applyAspectMode() {
+        guard lastAppliedAspectMode != aspectMode else { videoView.frame = bounds; return }
+        lastAppliedAspectMode = aspectMode
+        switch aspectMode {
+        case .original:  // 原始比例，4:3 标清留左右黑边，不变形不裁切
+            singlePlayer.videoAspectRatio = nil
+            singlePlayer.setCropRatioWithNumerator(0, denominator: 0)
+        case .stretch:   // 拉伸全屏：强制铺满屏幕比例，画面变形但无黑边
+            singlePlayer.setCropRatioWithNumerator(0, denominator: 0)
+            singlePlayer.videoAspectRatio = "16:9"
+        case .cropFill:  // 裁剪填充：按 16:9 裁掉上下（4:3 源）后铺满，不变形
+            singlePlayer.videoAspectRatio = nil
+            singlePlayer.setCropRatioWithNumerator(16, denominator: 9)
+        case .force169:  // 16:9：强制显示宽高比 16:9（变形同拉伸，专治变形像素误判）
+            singlePlayer.setCropRatioWithNumerator(0, denominator: 0)
+            singlePlayer.videoAspectRatio = "16:9"
+        }
+        singlePlayer.scaleFactor = 0  // fit to window
+        videoView.frame = bounds
+    }
+    // 首帧回调：只重申几何参数 + 布局，绝不换 drawable（2.0.7 黑屏根因）。
+    // 首帧：学 DAR 档入缓存；若目标档事先未知且与上一台异档、且本代未重建，
+    // 立即 stop 重播一次重建 vout（返回 true，调用方重挂 switch timer）。
+    // 已知异档在 play() 已 stop 重建，这里不再重复。几何写走去重 no-op。
+    func rebindDrawableIfAspectChanged(width: CGFloat, height: CGFloat, url: URL, gen: Int) -> Bool {
+        // 2.1.0：每次 play 已整组重建，此处只学习 DAR 档入缓存，不再 stop 重播。
+        guard let bucket = darBucket(width: width, height: height) else { return false }
+        lastAspectKey = "\(Int(width))x\(Int(height))"
+        darCache[url.absoluteString] = bucket
+        lastDARBucket = bucket
+        forceGeometryReassert(gen: gen)
+        return false
+    }
+    // 2.1.1 VLCKit 几何优化（2.1.0 实测：递缩不再累积扩散，只剩 CCTV11
+    // 上下相邻台缩一档、再切一台恢复）：异 DAR 切台那一瞬新 vout 的 place
+    // 仍按旧矩形算了一次。首帧确认后强制按全屏 bounds 重申几何——
+    // 校正 drawable 及其 vout 子视图 frame 到全屏、清去重标记重写
+    // aspect/crop/scaleFactor 触发 place 按全窗口重算；0.3s/0.8s 再各
+    // 重申一次覆盖 vout 迟到创建。generation 守卫防旧台回调误伤新台，
+    // 全程不换 drawable、不 stop，不影响 GOP 快切首帧速度。
+    func forceGeometryReassert(gen: Int) {
+        guard gen == playGeneration else { return }
+        let full = bounds.width > 0 ? bounds : (window?.bounds ?? UIScreen.main.bounds)
+        frame = full
+        videoView.frame = full
+        videoView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        for sub in videoView.subviews {
+            sub.frame = videoView.bounds
+            sub.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            sub.contentMode = .scaleAspectFit
+        }
+        lastAppliedAspectMode = nil
+        applyAspectMode()
+        videoView.frame = full
+        setNeedsLayout(); layoutIfNeeded()
+        for delay in [0.3, 0.8] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                guard let self, gen == self.playGeneration else { return }
+                let f = self.bounds.width > 0 ? self.bounds : full
+                self.videoView.frame = f
+                for sub in self.videoView.subviews {
+                    sub.frame = self.videoView.bounds
+                    sub.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+                }
+                self.lastAppliedAspectMode = nil
+                self.applyAspectMode()
+                self.videoView.frame = f
+                self.setNeedsLayout(); self.layoutIfNeeded()
+            }
+        }
     }
     required init?(coder: NSCoder) { fatalError() }
     override func layoutSubviews() {
-        super.layoutSubviews()
-        for sub in subviews { sub.frame = bounds }
-    }
-    func applyAspectMode() {
-        let mode: UIView.ContentMode
-        switch aspectMode {
-        case .original: mode = .scaleAspectFit
-        case .stretch, .force169: mode = .scaleToFill
-        case .cropFill: mode = .scaleAspectFill
+        super.layoutSubviews(); videoView.frame = bounds
+        // 2.1.1：vout 子视图若被 VLCKit 按旧 place 摆小，布局时拉回全屏
+        for sub in videoView.subviews where sub.frame != videoView.bounds {
+            sub.frame = videoView.bounds
+            sub.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         }
-        ksLayer?.player.contentMode = mode
-        ksLayer?.player.view?.contentMode = mode
-        ksLayer?.player.view?.frame = bounds
     }
-    private func makeOptions() -> KSOptions {
-        let o = KSOptions()
-        // KSPlayer 2.3.4（钉版兼容 runner Xcode 16.4/Swift 6.1；main 需 6.2）
-        o.preferredForwardBufferDuration = 1.0
-        o.maxBufferDuration = 4.0
-        o.nobuffer = true
-        o.codecLowDelay = true
-        o.probesize = 500_000
-        o.maxAnalyzeDuration = 1_000_000
-        o.registerRemoteControll = false
-        o.autoDeInterlace = enhanceFrame
+    private func media(_ url: URL) -> VLCMedia? {
+        guard let m = VLCMedia(url: url) else { return nil }
+        var opts: [String: Any] = ["network-caching": 250, "live-caching": 250, "file-caching": 250,
+                      "avcodec-hw": "videotoolbox", "skip-frames": 1,
+                      "clock-jitter": 0, "clock-synchro": 0,
+                      "deinterlace": enhanceFrame ? 1 : 0,
+                      "deinterlace-mode": "yadif"]
         if enhanceQuality {
-            o.videoFilters = ["eq=contrast=1.08:brightness=0.02:saturation=1.10"]
+            opts["video-filter"] = "adjust"
+            opts["adjust-contrast"] = "1.08"
+            opts["adjust-brightness"] = "1.02"
+            opts["adjust-saturation"] = "1.10"
+            opts["adjust-gamma"] = "0.95"
         }
-        return o
-    }
-    private func attachPlayerView() {
-        guard let pv = ksLayer?.player.view else { return }
-        if pv.superview !== self {
-            for sub in subviews { sub.removeFromSuperview() }
-            pv.frame = bounds
-            pv.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-            pv.backgroundColor = .black
-            addSubview(pv)
-        }
-        pv.frame = bounds
-        applyAspectMode()
+        m.addOptions(opts)
+        return m
     }
     func play(_ url: URL) {
-        if targetURL == url && ksLayer != nil { return }
+        if targetURL == url && pendingWork == nil { return }
         targetURL = url
         playGeneration += 1
         let gen = playGeneration
         stallNotified = false
         isPausedByUser = false
-        currentTime = 0
+        // 2.0 连按选择先行（移植 Nuvio zap 逻辑）：去掉防抖等待，每按一次
+        // 立即步进、取消上一 tune、只认最后一次（generation 守卫）。
+        pendingWork?.cancel(); pendingWork = nil
         switchTimer?.invalidate(); switchTimer = nil
         watchdogTimer?.invalidate(); watchdogTimer = nil
-        ksLayer?.stop()
-        for sub in subviews { sub.removeFromSuperview() }
-        let newLayer = KSPlayerLayer(url: url, options: makeOptions(), delegate: self)
-        ksLayer = newLayer
-        attachPlayerView()
-        newLayer.play()
+        // 2.1.0 A+C 全量（2.0.9 的 D1+B 实测仍缩，用户令全量改）：
+        // 每次切台先 stop（A 保底），再整组换新 player+drawable（C），
+        // 旧 vout/place 彻底销毁，新 place 按全窗口算。截图遮黑盖黑闪。
+        // 旧 player 保留引用到新首帧确认后释放，防 dealloc 时序闪退。
+        singlePlayer.stop()
+        previousPlayer = singlePlayer
+        let newView = UIView()
+        newView.backgroundColor = .black
+        newView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        newView.contentMode = .scaleAspectFit
+        newView.frame = bounds
+        videoView.removeFromSuperview()
+        videoView = newView
+        addSubview(videoView)
+        singlePlayer = VLCMediaPlayer()
+        singlePlayer.drawable = videoView
+        darRebuiltGen = gen
+        lastAppliedAspectMode = nil
+        resetVideoGeometry()
+        videoView.frame = bounds
+        singlePlayer.media = media(url)
+        singlePlayer.play()
         startSwitchTimer(url, gen: gen)
     }
-    private func startSwitchTimer(_ url: URL, gen: Int) {
+    private func startSwitchTimer(_ url: URL, gen: Int, minWait: Double = 0) {
         var waited = 0.0
+        var errorWaited = 0.0
         var firstFrameHits = 0
         switchTimer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] t in
             guard let self, self.targetURL == url, self.playGeneration == gen else { t.invalidate(); return }
             waited += 0.05
-            self.attachPlayerView()
-            let size = self.ksLayer?.player.naturalSize ?? .zero
-            let playing = self.ksLayer?.player.isPlaying ?? false
-            if waited >= 0.35 && playing && size.width > 0 { firstFrameHits += 1 } else { firstFrameHits = 0 }
-            if firstFrameHits >= 3 {
+            let pl = self.singlePlayer
+            // S1：至少等 0.35s（新 player 冷启，videoSize 不可能是上一台残留）
+            // 且连续 3 次采样 isPlaying+有尺寸，才认首帧。
+            if waited >= 0.35 && pl.isPlaying && pl.videoSize.width > 0 { firstFrameHits += 1 } else { firstFrameHits = 0 }
+            if firstFrameHits >= 3 && waited >= minWait {
                 t.invalidate(); self.switchTimer = nil
+                if self.rebindDrawableIfAspectChanged(width: pl.videoSize.width, height: pl.videoSize.height, url: url, gen: gen) {
+                    // DAR 异档已 stop 重播：重挂 timer 等新首帧（0.3s 防旧 videoSize 误判）
+                    self.startSwitchTimer(url, gen: gen, minWait: 0.3)
+                    return
+                }
                 self.firstFrameGen = gen
-                self.applyAspectMode()
+                self.previousPlayer = nil
+                self.applyCriteriaIfChanged(width: Int(pl.videoSize.width), height: Int(pl.videoSize.height))
                 self.onFirstFrame?(url)
                 self.startWatchdog(url, gen: gen)
                 return
             }
+            if pl.state == .error || pl.state == .stopped { errorWaited += 0.05 } else { errorWaited = 0 }
             let connectTimeout = url.absoluteString.contains(":8086/") ? 2.5 : 4.0
-            if waited > connectTimeout && !self.stallNotified {
+            if (waited > connectTimeout || errorWaited > 1.0) && !self.stallNotified {
                 self.stallNotified = true
                 t.invalidate(); self.switchTimer = nil
                 self.onStalled?(url)
@@ -163,9 +273,9 @@ final class VLCView: UIView, KSPlayerLayerDelegate {
         var badWaited = 0.0
         watchdogTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] t in
             guard let self, self.targetURL == url, self.playGeneration == gen else { t.invalidate(); return }
-            if self.isPausedByUser { t.invalidate(); return }
-            let size = self.ksLayer?.player.naturalSize ?? .zero
-            if (self.ksLayer?.player.isPlaying ?? false) && size.width > 0 { badWaited = 0; return }
+            let pl = self.singlePlayer
+            if self.isPausedByUser || pl.state == .paused { t.invalidate(); return }
+            if pl.isPlaying && pl.videoSize.width > 0 { badWaited = 0; return }  // watchdog 看原始活性
             badWaited += 0.5
             if badWaited > 6.0 && !self.stallNotified {
                 self.stallNotified = true
@@ -174,24 +284,8 @@ final class VLCView: UIView, KSPlayerLayerDelegate {
             }
         }
     }
-    // KSPlayerLayerDelegate
-    func player(layer: KSPlayerLayer, state: KSPlayerState) {
-        lastState = state
-        attachPlayerView()
-        if state == .error, let url = targetURL, !stallNotified, !hasFirstFrame {
-            stallNotified = true
-            switchTimer?.invalidate(); switchTimer = nil
-            onStalled?(url)
-        }
-    }
-    func player(layer: KSPlayerLayer, currentTime: TimeInterval, totalTime: TimeInterval) {
-        self.currentTime = currentTime
-    }
-    func player(layer: KSPlayerLayer, finish error: Error?) {
-        if error != nil { player(layer: layer, state: .error) }
-    }
-    func player(layer: KSPlayerLayer, bufferedCount: Int, consumeTime: TimeInterval) {}
-    // 相邻预热：只预热服务端 GOP 缓存，不解码（同 VLCKit 版）
+    // v23 相邻预热（成熟 IPTV 做法）：只预热服务端 GOP 缓存，收到响应头即取消，
+    // 不解码、不占播放器；单飞取消上一批，防快速切台连接堆积（v11 教训）。
     private var preloadTasks: [URLSessionDataTask] = []
     func preload(_ urls: [URL]) {
         preloadTasks.forEach { $0.cancel() }; preloadTasks = []
@@ -203,28 +297,32 @@ final class VLCView: UIView, KSPlayerLayerDelegate {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { t.cancel() }
         }
     }
-    func forceReplay(_ url: URL) { targetURL = nil; play(url) }
+    func forceReplay(_ url: URL) {
+        targetURL = nil
+        play(url)
+    }
     func stop() {
         playGeneration += 1
+        pendingWork?.cancel(); pendingWork = nil
         switchTimer?.invalidate(); switchTimer = nil
         watchdogTimer?.invalidate(); watchdogTimer = nil
         targetURL = nil; isPausedByUser = false
-        ksLayer?.stop(); ksLayer = nil
-        for sub in subviews { sub.removeFromSuperview() }
+        lastDARBucket = nil; lastAppliedAspectMode = nil
+        singlePlayer.stop()
     }
     func setPaused(_ paused: Bool) {
         isPausedByUser = paused
         if paused {
             watchdogTimer?.invalidate(); watchdogTimer = nil
-            ksLayer?.pause()
+            singlePlayer.pause()
         } else {
-            ksLayer?.play()
+            singlePlayer.play()
             if let url = targetURL { stallNotified = false; startWatchdog(url, gen: playGeneration) }
         }
     }
     func togglePause() { setPaused(!isPausedByUser) }
     func seek(_ seconds: Double) {
-        ksLayer?.seek(time: max(0, currentTime + seconds), autoPlay: true) { _ in }
+        if seconds >= 0 { singlePlayer.jumpForward(seconds) } else { singlePlayer.jumpBackward(-seconds) }
     }
 }
 
@@ -295,6 +393,13 @@ struct PlayerView: View {
     @AppStorage("enhanceQualityV2") var enhanceQuality = false  // 2.1.0 S2：adjust 默认关（破坏 VideoToolbox 零拷贝），换 key 使旧默认开失效，用户可手动开
     @AppStorage("enhanceFrame") var enhanceFrame = true
     @AppStorage("aspectMode") var aspectModeRaw = AspectMode.original.rawValue
+    @AppStorage("showInfoCard") var showInfoCard = true
+    @AppStorage("blackOnZap") var blackOnZap = false
+    @AppStorage("showResolution") var showResolution = true
+    @AppStorage("showSourceAddress") var showSourceAddress = false
+    @AppStorage("preferredQuality") var preferredQuality = "hd"
+    @AppStorage("autoNextChannel") var autoNextChannel = false
+    @AppStorage("subtitleMode") var subtitleMode = "auto"
     var aspectMode: AspectMode { AspectMode(rawValue: aspectModeRaw) ?? .original }
     @FocusState var focus: String?
     @Environment(\.scenePhase) var scenePhase
@@ -332,14 +437,28 @@ struct PlayerView: View {
             VLCPlayerView(url: currentURL, viewRef: vlcHolder.view).ignoresSafeArea()
 
             // v19 最后一帧遮黑：单播放器切台 stop 后黑屏，用上一台/当前台最新截图全屏垫底
-            if connecting, let frame = lastFrameURL ?? channel.snapshotURL(bucket: Int(Date().timeIntervalSince1970 / 60)) {
+            if connecting && !blackOnZap, let frame = lastFrameURL ?? channel.snapshotURL(bucket: Int(Date().timeIntervalSince1970 / 60)) {
                 AsyncImage(url: frame) { phase in
                     if let img = phase.image { img.resizable().scaledToFill() } else { Color.black }
                 }.ignoresSafeArea().overlay(Color.black.opacity(0.12).ignoresSafeArea())
             }
             // 2.0 zap 横幅（移植 Nuvio PlayerLiveZapBanner）：换台按键瞬间弹
             // 目标台，停留 3.5s 淡出；底部 OSD 保留给 select 唤出。
-            if showZap && panel == .none && replayItem == nil { zapBanner }
+            if panel == .none && showInfoCard && (showOSD || connecting) { infoCard }
+            if panel == .none && showOSD && enhanceQuality {
+                VStack { Spacer(); HStack { Spacer()
+                    Text("画面增强").font(.callout.bold()).foregroundStyle(.white)
+                        .padding(.horizontal, 18).padding(.vertical, 8)
+                        .background(.black.opacity(0.55)).clipShape(Capsule())
+                } }.padding(40)
+            }
+            if connecting && panel == .none {
+                HStack {
+                    Text("‹").font(.system(size: 72, weight: .light)).foregroundStyle(.white.opacity(0.6))
+                    Spacer()
+                    Text("›").font(.system(size: 72, weight: .light)).foregroundStyle(.white.opacity(0.6))
+                }.padding(.horizontal, 28)
+            }
             // 首帧未到：连接提示而非纯黑屏。2.0 缓冲提示 1.25s 门槛
             // （借鉴 Nuvio 分级延迟上屏），短暂抖动不弹提示打扰观看。
             if connecting && panel == .none && Date().timeIntervalSince(connectingSince) > 1.25 {
@@ -359,7 +478,7 @@ struct PlayerView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 24))
                 .overlay(RoundedRectangle(cornerRadius: 24).strokeBorder(.white.opacity(0.22), lineWidth: 1))
             }
-            if showOSD && panel == .none && !connecting { osd }
+
             if paused {
                 Image(systemName: "pause.circle.fill").font(.system(size: 120))
                     .foregroundStyle(.white.opacity(0.85))
@@ -450,11 +569,14 @@ struct PlayerView: View {
             vlcHolder.view.aspectMode = aspectMode
             vlcHolder.view.applyAspectMode()
             vlcHolder.view.onFirstFrame = { url in
-                DispatchQueue.main.async { guard url == currentURL else { return }; connecting = false; stallCount = 0; sameSourceRetried = false; bufferingStreak = 0; lastFrameURL = channel.snapshotURL(bucket: Int(Date().timeIntervalSince1970 / 60)); if showZap { flashZap() } }
+                DispatchQueue.main.async { guard url == currentURL else { return }; connecting = false; stallCount = 0; sameSourceRetried = false; bufferingStreak = 0;
+                if subtitleMode == "off" { vlcHolder.view.player.currentVideoSubTitleIndex = -1 } lastFrameURL = channel.snapshotURL(bucket: Int(Date().timeIntervalSince1970 / 60)); if showZap { flashZap() } }
             }
             vlcHolder.view.onStalled = { url in
                 DispatchQueue.main.async { guard url == currentURL else { return }; handleStall() }
             }
+            if preferredQuality == "sd", replayItem == nil,
+               let i = channel.sources.firstIndex(where: { $0.label == "SD" }) { sourceIndex = i }
             if vlcHolder.view.hasFirstFrame { connecting = false }
             focus = "player"; flashOSD(); preloadNeighbors()
         }
@@ -506,6 +628,7 @@ struct PlayerView: View {
         stallCount += 1
         // v15 hotfix: 重试上限 4 次（争议项定版），超限停重试防状态机紧循环闪退
         if stallCount > 4 {
+            if autoNextChannel && replayItem == nil { switchChannel(1); return }
             connecting = false; flashOSD()
             stats = "线路无响应，已停止自动重试"
             return
@@ -762,7 +885,11 @@ struct PlayerView: View {
                                         } else {
                                             Text("回看").font(.callout.weight(.semibold)).foregroundStyle(focus == "rp:\(item.id)" ? Color.black.opacity(0.62) : Color(red: 0.62, green: 0.76, blue: 0.82)).frame(width: 72, alignment: .trailing)
                                         }
-                                    }.frame(maxWidth: .infinity).frame(height: 52).padding(.horizontal, 20).background(rowGlass("rp:\(item.id)")).clipShape(RoundedRectangle(cornerRadius: 14))
+                                    }.frame(maxWidth: .infinity).frame(height: 52).padding(.horizontal, 20)
+                                    .background(item.isLive && focus != "rp:\(item.id)" ? Color.white.opacity(0.22) : Color.clear)
+                                    .background(rowGlass("rp:\(item.id)"))
+                                    .overlay { if item.isLive { RoundedRectangle(cornerRadius: 14).strokeBorder(TVTheme.accentBright.opacity(0.9), lineWidth: 1.5) } }
+                                    .clipShape(RoundedRectangle(cornerRadius: 14))
                                 }.buttonStyle(RowButtonStyle()).focused($focus, equals: "rp:\(item.id)")
                                     .id(item.id)
                             }
@@ -814,82 +941,128 @@ struct PlayerView: View {
         default: return label
         }
     }
-    var sourcePanel: some View {
+    // 2.3.0 进台信息卡（仿 APTV 右上卡，代码自研）：频道/分辨率/线路/正在-即将
+    var infoCard: some View {
         VStack {
             HStack {
                 Spacer()
-                VStack(alignment: .leading, spacing: 16) {
-                    Text("换源 · \(channel.name)")
-                        .font(.title3.bold()).foregroundStyle(TVTheme.primary)
-                        .padding(.horizontal, 16).padding(.vertical, 6)
-                        .background(Color.black.opacity(0.5)).clipShape(Capsule())
-                    // 2.0.7 整组弹出：弃 LazyVGrid（胶囊逐个物化、直接出现不协调），
-                    // 改急切 HStack 分行，整块面板作为一个整体从右上角缩放弹出。
-                    VStack(spacing: 12) {
-                      ForEach(Array(stride(from: 0, to: channel.sources.count, by: 3)), id: \.self) { rowStart in
-                        HStack(spacing: 12) {
-                        ForEach(Array(channel.sources.enumerated().dropFirst(rowStart).prefix(3)), id: \.offset) { i, src in
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 14) {
+                        LogoView(logo: channel.logo, name: channel.name, w: 84, h: 48)
+                        Text(channel.name).font(.title2.bold()).foregroundStyle(.white).lineLimit(1)
+                        Spacer(minLength: 0)
+                        Text(Date.now, format: .dateTime.hour().minute())
+                            .font(.callout.monospacedDigit()).foregroundStyle(.white.opacity(0.75))
+                    }
+                    if showResolution {
+                        Text(stats.isEmpty ? "连接中" : stats)
+                            .font(.callout.weight(.medium)).foregroundStyle(.white.opacity(0.85)).lineLimit(1)
+                    }
+                    Text(replayItem != nil ? "回看" : "线路 \(sourceIndex + 1)/\(channel.sources.count) · \(sourceShortLabel(sourceLabel))")
+                        .font(.callout.weight(.medium)).foregroundStyle(.white.opacity(0.85))
+                    if let r = replayItem {
+                        Text("回看  \(r.program)").font(.callout.weight(.semibold)).foregroundStyle(.white).lineLimit(1)
+                    } else {
+                        if let cur = store.currentProgram(for: channel) {
+                            Text("正在播放  \(cur.program)").font(.callout.weight(.semibold)).foregroundStyle(.white).lineLimit(1)
+                            if let prog = cur.progress { ProgressBar(value: prog).frame(width: 420) }
+                        }
+                        if let nxt = store.nextProgram(for: channel) {
+                            Text("即将播放  \(nxt.program)  \(ReplayItem.fmt2.string(from: nxt.start ?? Date()))")
+                                .font(.callout).foregroundStyle(.white.opacity(0.7)).lineLimit(1)
+                        }
+                    }
+                }
+                .padding(24).frame(width: 560, alignment: .leading)
+                .background(.ultraThinMaterial.opacity(0.5)).background(.black.opacity(0.55))
+                .clipShape(RoundedRectangle(cornerRadius: 22))
+                .overlay(RoundedRectangle(cornerRadius: 22).strokeBorder(.white.opacity(0.2), lineWidth: 1))
+                .shadow(color: .black.opacity(0.45), radius: 20, y: 8)
+            }
+            Spacer()
+        }.padding(.horizontal, 40).padding(.top, 40).ignoresSafeArea()
+        .transition(.move(edge: .trailing).combined(with: .opacity))
+    }
+
+    // 2.3.0 右键备选线路（仿 APTV 右侧玻璃面板）：线路卡竖排+关键信息+画面比例/增强
+    var sourcePanel: some View {
+        HStack(spacing: 0) {
+            Spacer()
+            VStack(alignment: .leading, spacing: 14) {
+                Text("备选线路").font(.title2.bold()).foregroundStyle(.white)
+                Text("\(channel.name) · \(stats.isEmpty ? "连接中" : stats)")
+                    .font(.callout).foregroundStyle(.white.opacity(0.7)).lineLimit(1)
+                ScrollView {
+                    VStack(spacing: 10) {
+                        ForEach(Array(channel.sources.enumerated()), id: \.offset) { i, src in
                             Button {
                                 sourceIndex = i; replayItem = nil
                                 withAnimation(.spring(response: 0.32, dampingFraction: 0.88)) { panel = .none }
-                                focus = "player"
+                                focus = "player"; flashOSD()
                             } label: {
-                                HStack(spacing: 8) {
-                                    Text(sourceShortLabel(src.label))
-                                        .font(.callout.weight(.semibold))
-                                        .foregroundStyle(rowFG("src:\(i)")).lineLimit(1)
-                                    if i == sourceIndex && replayItem == nil {
-                                        Image(systemName: "checkmark.circle.fill").foregroundStyle(TVTheme.accent)
-                                    }
-                                }
-                                .frame(width: 197, height: 52)  // 2.0.7 胶囊等宽，末行不拉伸
-                                .padding(.horizontal, 6)
-                                .background(rowGlass("src:\(i)"))
-                                .clipShape(Capsule())
-                            }.buttonStyle(RowButtonStyle()).focused($focus, equals: "src:\(i)")
-                        }
-                        }
-                      }
-                    }
-                    Divider()
-                    // 2.0.8 画面比例四档：原始（黑边）/拉伸全屏/裁剪填充/16:9，
-                    // 即时生效不重播；标清 4:3 台（如 CCTV11）选拉伸或裁剪可全屏。
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("画面比例").font(.callout.weight(.semibold)).foregroundStyle(TVTheme.primary)
-                        HStack(spacing: 12) {
-                            ForEach(AspectMode.allCases, id: \.rawValue) { mode in
-                                Button {
-                                    aspectModeRaw = mode.rawValue
-                                    vlcHolder.view.aspectMode = mode
-                                    vlcHolder.view.applyAspectMode()
-                                } label: {
-                                    HStack(spacing: 6) {
-                                        Text(mode.label).font(.callout.weight(.semibold))
-                                            .foregroundStyle(rowFG("asp:\(mode.rawValue)")).lineLimit(1)
-                                        if aspectMode == mode {
-                                            Image(systemName: "checkmark.circle.fill").foregroundStyle(TVTheme.accent)
+                                HStack(spacing: 14) {
+                                    LogoView(logo: channel.logo, name: channel.name, w: 64, h: 38)
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text("#\(i + 1) \(channel.name) · \(sourceShortLabel(src.label))")
+                                            .font(.title3.weight(.semibold)).foregroundStyle(rowFG("src:\(i)")).lineLimit(1)
+                                        if showSourceAddress {
+                                            Text(src.url.absoluteString).font(.caption)
+                                                .foregroundStyle(rowFG2("src:\(i)")).lineLimit(1)
                                         }
                                     }
-                                    .frame(width: 143, height: 52)
-                                    .background(rowGlass("asp:\(mode.rawValue)"))
-                                    .clipShape(Capsule())
-                                }.buttonStyle(RowButtonStyle()).focused($focus, equals: "asp:\(mode.rawValue)")
-                            }
+                                    Spacer()
+                                    if i == sourceIndex && replayItem == nil {
+                                        Image(systemName: "checkmark.circle.fill").foregroundStyle(TVTheme.accentBright)
+                                    }
+                                }
+                                .padding(.horizontal, 18).frame(height: showSourceAddress ? 92 : 76)
+                                .background(rowGlass("src:\(i)"))
+                                .clipShape(RoundedRectangle(cornerRadius: 16))
+                            }.buttonStyle(RowButtonStyle()).focused($focus, equals: "src:\(i)")
                         }
-                    }
-                    enhanceToggle("画质增强", "对比 · 饱和", $enhanceQuality)
-                    enhanceToggle("帧率增强", "去隔行", $enhanceFrame)
+                    }.padding(.vertical, 4)
                 }
-                .padding(22).frame(width: 660)
-                .background(.ultraThinMaterial.opacity(0.45)).background(.black.opacity(0.55))
-                .clipShape(RoundedRectangle(cornerRadius: 24))
-                .overlay(RoundedRectangle(cornerRadius: 24).strokeBorder(.white.opacity(0.18), lineWidth: 1))
-                .shadow(color: .black.opacity(0.45), radius: 24, y: 10)
+                Divider()
+                Text("画面比例").font(.callout.weight(.semibold)).foregroundStyle(.white)
+                HStack(spacing: 10) {
+                    ForEach(AspectMode.allCases, id: \.rawValue) { mode in
+                        Button {
+                            aspectModeRaw = mode.rawValue
+                            vlcHolder.view.aspectMode = mode
+                            vlcHolder.view.applyAspectMode()
+                        } label: {
+                            HStack(spacing: 6) {
+                                Text(mode.label).font(.callout.weight(.semibold))
+                                    .foregroundStyle(rowFG("asp:\(mode.rawValue)")).lineLimit(1)
+                                if aspectMode == mode {
+                                    Image(systemName: "checkmark.circle.fill").foregroundStyle(TVTheme.accentBright)
+                                }
+                            }
+                            .frame(width: 132, height: 52)
+                            .background(rowGlass("asp:\(mode.rawValue)"))
+                            .clipShape(Capsule())
+                        }.buttonStyle(RowButtonStyle()).focused($focus, equals: "asp:\(mode.rawValue)")
+                    }
+                }
+                enhanceToggle("画质增强", "对比 · 饱和", $enhanceQuality)
+                enhanceToggle("帧率增强", "去隔行", $enhanceFrame)
+                Button { panel = .info } label: {
+                    HStack {
+                        Text("播放信息").font(.callout.weight(.semibold)).foregroundStyle(rowFG("srcinfo"))
+                        Spacer()
+                        Image(systemName: "chevron.right").foregroundStyle(rowFG2("srcinfo"))
+                    }.padding(.horizontal, 22).frame(height: 64)
+                    .background(rowGlass("srcinfo")).clipShape(RoundedRectangle(cornerRadius: 14))
+                }.buttonStyle(RowButtonStyle()).focused($focus, equals: "srcinfo")
             }
-            Spacer()
+            .padding(26).frame(width: 640).frame(maxHeight: .infinity, alignment: .top)
+            .background(.ultraThinMaterial.opacity(0.45)).background(.black.opacity(0.55))
+            .clipShape(RoundedRectangle(cornerRadius: 24))
+            .overlay(RoundedRectangle(cornerRadius: 24).strokeBorder(.white.opacity(0.18), lineWidth: 1))
+            .shadow(color: .black.opacity(0.45), radius: 24, y: 10)
         }
-        .padding(.horizontal, 36).padding(.top, 36).ignoresSafeArea()
-        .transition(.scale(scale: 0.90, anchor: .topTrailing).combined(with: .opacity))
+        .padding(.horizontal, 36).padding(.vertical, 36).ignoresSafeArea()
+        .transition(.move(edge: .trailing).combined(with: .opacity))
     }
 
     func enhanceToggle(_ title: String, _ desc: String, _ binding: Binding<Bool>) -> some View {
@@ -982,6 +1155,7 @@ struct PlayerView: View {
         .transition(.opacity)
     }
     func flashZap() {
+        flashOSD()
         withAnimation(.easeOut(duration: 0.18)) { showZap = true }
         zapTask?.cancel()
         zapTask = Task {
