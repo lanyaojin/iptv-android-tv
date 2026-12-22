@@ -514,22 +514,23 @@ struct ContentView: View {
                             Text("收藏").font(.title3.weight(.bold)).lineLimit(1)
                         }.buttonStyle(GroupChipStyle(selected: homePage == "channels" && selectedGroup == "收藏", focused: focusedGroup == "收藏"))
                         .focused($focusedGroup, equals: "收藏")
-                        ForEach([("配置", "config"), ("设置", "settings"), ("搜索", "search")], id: \.1) { label, page in
-                            Button { homePage = page } label: {
-                                Text(label).font(.title3.weight(.bold)).lineLimit(1)
-                            }.buttonStyle(GroupChipStyle(selected: homePage == page, focused: focusedGroup == page))
-                            .focused($focusedGroup, equals: page)
-                        }
+                        Button { homePage = "config" } label: { Text("配置").font(.title3.weight(.bold)) }
+                            .buttonStyle(GroupChipStyle(selected: homePage == "config", focused: focusedGroup == "config"))
+                            .focused($focusedGroup, equals: "config")
+                        Button { homePage = "settings" } label: { Text("设置").font(.title3.weight(.bold)) }
+                            .buttonStyle(GroupChipStyle(selected: homePage == "settings", focused: focusedGroup == "settings"))
+                            .focused($focusedGroup, equals: "settings")
+                        Button { homePage = "search" } label: { Text("搜索").font(.title3.weight(.bold)) }
+                            .buttonStyle(GroupChipStyle(selected: homePage == "search", focused: focusedGroup == "search"))
+                            .focused($focusedGroup, equals: "search")
                         Spacer()
-                        TimelineView(.periodic(from: .now, by: 1)) { ctx in
-                            VStack(spacing: 2) {
-                                Text(ctx.date, format: .dateTime.hour(.twoDigits(amPM: .omitted)).minute().second())
-                                    .font(.title3.weight(.semibold).monospacedDigit()).foregroundStyle(.white).lineLimit(1)
-                                Text(ctx.date, format: .dateTime.month().day().weekday())
-                                    .font(.caption).foregroundStyle(.white.opacity(0.7)).lineLimit(1)
-                            }.frame(width: 200, height: 64)
-                            .background(.white.opacity(0.14)).clipShape(Capsule())
-                        }
+                        VStack(spacing: 2) {
+                            Text(Date.now, format: .dateTime.hour(.twoDigits(amPM: .omitted)).minute())
+                                .font(.title3.weight(.semibold).monospacedDigit()).foregroundStyle(.white).lineLimit(1)
+                            Text(Date.now, format: .dateTime.month().day().weekday())
+                                .font(.caption).foregroundStyle(.white.opacity(0.7)).lineLimit(1)
+                        }.frame(width: 200, height: 64)
+                        .background(.white.opacity(0.14)).clipShape(Capsule())
                     }.padding(.horizontal, 40).padding(.top, 24)
                     }
                     if homePage == "settings" {
@@ -564,7 +565,6 @@ struct ContentView: View {
                                                         if let img = phase.image {
                                                             img.resizable().scaledToFill()
                                                                 .frame(width: geo.size.width, height: geo.size.height)
-                                                                .transition(previewAnim ? .opacity : .identity)
                                                                 .clipped()
                                                         } else {
                                                             LogoView(logo: ch.logo, name: ch.name, w: 210, h: 118)

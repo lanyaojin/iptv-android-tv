@@ -188,6 +188,7 @@ final class VLCView: UIView {
                       "clock-jitter": 0, "clock-synchro": 0,
                       "deinterlace": enhanceFrame ? 1 : 0,
                       "deinterlace-mode": "yadif"]
+        if UserDefaults.standard.string(forKey: "subtitleMode") == "off" { opts["no-spu"] = 1 }
         if enhanceQuality {
             opts["video-filter"] = "adjust"
             opts["adjust-contrast"] = "1.08"
@@ -570,7 +571,7 @@ struct PlayerView: View {
             vlcHolder.view.applyAspectMode()
             vlcHolder.view.onFirstFrame = { url in
                 DispatchQueue.main.async { guard url == currentURL else { return }; connecting = false; stallCount = 0; sameSourceRetried = false; bufferingStreak = 0;
-                if subtitleMode == "off" { vlcHolder.view.player.currentVideoSubTitleIndex = -1 } lastFrameURL = channel.snapshotURL(bucket: Int(Date().timeIntervalSince1970 / 60)); if showZap { flashZap() } }
+lastFrameURL = channel.snapshotURL(bucket: Int(Date().timeIntervalSince1970 / 60)); if showZap { flashZap() } }
             }
             vlcHolder.view.onStalled = { url in
                 DispatchQueue.main.async { guard url == currentURL else { return }; handleStall() }
