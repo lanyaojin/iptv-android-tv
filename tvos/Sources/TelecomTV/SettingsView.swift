@@ -99,58 +99,13 @@ struct SettingsView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    sectionTitle("通用")
-                    infoRow("语言", "简体中文")
-                    toggleRow("lightHome", "个性化", "浅色首页背景", $lightHome)
-                    cycleRow("grid", "首屏样式", "\(gridColumns) 列网格") {
-                        gridColumns = gridColumns == 4 ? 5 : 4
-                    }
-                    cycleRow("cache", "缓存", cleared ? "已清理" : cacheText) {
-                        URLCache.shared.removeAllCachedResponses()
-                        cleared = true; cacheText = "0 MB"
-                    }
-
-                    sectionTitle("视频")
-                    infoRow("首选播放器", "VLCKit")
-                    toggleRow("autoNext", "自动下一频道", "线路全部无响应时自动切下一台", $autoNextChannel)
-                    toggleRow("infoCard", "频道信息卡片", "进台右上信息卡", $showInfoCard)
-                    toggleRow("record", "记录播放进度", "记录最近播放", $recordProgress)
-                    toggleRow("blackZap", "换台时黑屏", "关=旧画面垫底无缝换台", $blackOnZap)
-                    cycleRow("aspect", "默认纵横比", (AspectMode(rawValue: aspectModeRaw) ?? .original).label) {
-                        let all = AspectMode.allCases
-                        let i = all.firstIndex(where: { $0.rawValue == aspectModeRaw }) ?? 0
-                        aspectModeRaw = all[(i + 1) % all.count].rawValue
-                    }
-                    cycleRow("quality", "首选清晰度", preferredQuality == "hd" ? "高清优先" : "标清优先") {
-                        preferredQuality = preferredQuality == "hd" ? "sd" : "hd"
-                    }
-                    cycleRow("subtitle", "字幕选择", subtitleMode == "auto" ? "自动" : "关闭") {
-                        subtitleMode = subtitleMode == "auto" ? "off" : "auto"
-                    }
-                    toggleRow("enhanceQ", "画面增强", "对比 · 饱和（下次进台生效）", $enhanceQuality)
-                    toggleRow("enhanceF", "帧率增强", "去隔行（下次进台生效）", $enhanceFrame)
-
-                    sectionTitle("频道")
-                    toggleRow("delay", "显示延迟", "节目进度条", $showDelay)
-                    toggleRow("resolution", "显示分辨率和帧率", "信息卡显示分辨率", $showResolution)
-                    toggleRow("preview", "显示预览图", "首页频道预览截图", $showPreview)
-                    toggleRow("groupLabel", "显示分组", "卡片右下分组名", $showGroupLabel)
-                    toggleRow("previewAnim", "预览图加载动画", "预览图淡入", $previewAnim)
-                    toggleRow("appLogo", "App 台标", "卡片显示台标", $appLogo)
-
-                    sectionTitle("节目单")
-                    toggleRow("autoEPG", "自动加载 EPG", "后台刷新节目单", $autoEPG)
-                    infoRow("默认 EPG", "192.168.6.2:8082")
-
-                    sectionTitle("配置")
-                    infoRow("电信源", "\(store.channels.count) 个频道 · \(store.groups.count) 个分组")
-                    infoRow("1905 源", UserDefaults.standard.string(forKey: "net1905URL") ?? "192.168.6.4:1905")
-
-                    sectionTitle("高级设置")
-                    toggleRow("srcAddr", "显示源地址", "备选线路面板显示完整地址", $showSourceAddress)
-                    infoRow("iCloud 同步", "侧载签名不支持")
-                    infoRow("HomePod 模式", "不支持")
-                    infoRow("关于", "电信TV \(version) · VLCKit 内核")
+                    generalSection
+                    videoSection
+                    videoSection2
+                    channelSection
+                    guideSection
+                    configSection
+                    advancedSection
                 }
                 .padding(.horizontal, 8).padding(.bottom, 60)
             }
@@ -159,6 +114,73 @@ struct SettingsView: View {
             let mb = Double(URLCache.shared.currentDiskUsage) / 1048576.0
             cacheText = String(format: "%.2f MB", mb)
         }
+    }
+
+    @ViewBuilder var generalSection: some View {
+                sectionTitle("通用")
+                infoRow("语言", "简体中文")
+                toggleRow("lightHome", "个性化", "浅色首页背景", $lightHome)
+                cycleRow("grid", "首屏样式", "\(gridColumns) 列网格") {
+                    gridColumns = gridColumns == 4 ? 5 : 4
+                }
+                cycleRow("cache", "缓存", cleared ? "已清理" : cacheText) {
+                    URLCache.shared.removeAllCachedResponses()
+                    cleared = true; cacheText = "0 MB"
+                }
+    }
+
+    @ViewBuilder var videoSection: some View {
+                sectionTitle("视频")
+                infoRow("首选播放器", "VLCKit")
+                toggleRow("autoNext", "自动下一频道", "线路全部无响应时自动切下一台", $autoNextChannel)
+                toggleRow("infoCard", "频道信息卡片", "进台右上信息卡", $showInfoCard)
+                toggleRow("record", "记录播放进度", "记录最近播放", $recordProgress)
+                toggleRow("blackZap", "换台时黑屏", "关=旧画面垫底无缝换台", $blackOnZap)
+                cycleRow("aspect", "默认纵横比", (AspectMode(rawValue: aspectModeRaw) ?? .original).label) {
+                    let all = AspectMode.allCases
+                    let i = all.firstIndex(where: { $0.rawValue == aspectModeRaw }) ?? 0
+                    aspectModeRaw = all[(i + 1) % all.count].rawValue
+                }
+                cycleRow("quality", "首选清晰度", preferredQuality == "hd" ? "高清优先" : "标清优先") {
+                    preferredQuality = preferredQuality == "hd" ? "sd" : "hd"
+                }
+                cycleRow("subtitle", "字幕选择", subtitleMode == "auto" ? "自动" : "关闭") {
+                    subtitleMode = subtitleMode == "auto" ? "off" : "auto"
+                }
+    }
+    @ViewBuilder var videoSection2: some View {
+                toggleRow("enhanceQ", "画面增强", "对比 · 饱和（下次进台生效）", $enhanceQuality)
+                toggleRow("enhanceF", "帧率增强", "去隔行（下次进台生效）", $enhanceFrame)
+    }
+
+    @ViewBuilder var channelSection: some View {
+                sectionTitle("频道")
+                toggleRow("delay", "显示延迟", "节目进度条", $showDelay)
+                toggleRow("resolution", "显示分辨率和帧率", "信息卡显示分辨率", $showResolution)
+                toggleRow("preview", "显示预览图", "首页频道预览截图", $showPreview)
+                toggleRow("groupLabel", "显示分组", "卡片右下分组名", $showGroupLabel)
+                toggleRow("previewAnim", "预览图加载动画", "预览图淡入", $previewAnim)
+                toggleRow("appLogo", "App 台标", "卡片显示台标", $appLogo)
+    }
+
+    @ViewBuilder var guideSection: some View {
+                sectionTitle("节目单")
+                toggleRow("autoEPG", "自动加载 EPG", "后台刷新节目单", $autoEPG)
+                infoRow("默认 EPG", "192.168.6.2:8082")
+    }
+
+    @ViewBuilder var configSection: some View {
+                sectionTitle("配置")
+                infoRow("电信源", "\(store.channels.count) 个频道 · \(store.groups.count) 个分组")
+                infoRow("1905 源", UserDefaults.standard.string(forKey: "net1905URL") ?? "192.168.6.4:1905")
+    }
+
+    @ViewBuilder var advancedSection: some View {
+                sectionTitle("高级设置")
+                toggleRow("srcAddr", "显示源地址", "备选线路面板显示完整地址", $showSourceAddress)
+                infoRow("iCloud 同步", "侧载签名不支持")
+                infoRow("HomePod 模式", "不支持")
+                infoRow("关于", "电信TV \(version) · VLCKit 内核")
     }
 }
 
