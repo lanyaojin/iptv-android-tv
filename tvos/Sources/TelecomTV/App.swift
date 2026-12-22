@@ -500,6 +500,88 @@ struct ContentView: View {
             } else {
                 VStack(spacing: 10) {
                     // 2.1.3 顶栏：单条胶囊（图标+两字分组）+ 右上时钟（仿 APTV 照片）
+                    topBar
+                    if homePage == "settings" {
+                        SettingsView(store: store)
+                    } else if homePage == "config" {
+                        SettingsView(store: store)  // 2.1.3 配置融入设置
+                    } else if homePage == "search" {
+                        searchView
+                    } else if selectedGroup == "收藏" && library.favorites.isEmpty {
+                        VStack(spacing: 20) {
+                            Spacer()
+                            Image(systemName: "star").font(.system(size: 80)).foregroundStyle(Color(red:0.16,green:0.22,blue:0.32).opacity(0.5))
+                            Text("未收藏任何频道").font(.title2.bold()).foregroundStyle(Color(red:0.16,green:0.22,blue:0.32))
+                            Text("聚焦频道卡按播放/暂停键收藏").font(.title3).foregroundStyle(Color(red:0.16,green:0.22,blue:0.32).opacity(0.6))
+                            Spacer()
+                        }
+                    } else {
+                    // 预览卡片墙（5 列等比例缩小，上下 3 整行+第 4 行露头，仿 APTV）
+                    ScrollView {
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 32), count: min(6, max(3, gridColumns))), spacing: 20) {
+                            ForEach(Array(currentChannels.enumerated()), id: \.element.id) { idx, ch in
+                                channelCard(idx, ch)
+                            }
+                        }.padding(.horizontal, 64).padding(.vertical, 12)
+                    }
+
+                    }
+                }
+            }
+        }
+        .overlay(alignment: .bottom) {
+            if !toastText.isEmpty {
+                Text(toastText).font(.system(size: 25, weight: .semibold)).foregroundStyle(.white)
+                    .padding(.horizontal, 28).padding(.vertical, 14)
+                    .background(Color(red: 0.12, green: 0.16, blue: 0.25).opacity(0.9))
+                    .clipShape(Capsule()).shadow(color: .black.opacity(0.3), radius: 14, y: 6)
+                    .padding(.bottom, 36).transition(.opacity)
+            }
+        }
+        .animation(.easeOut(duration: 0.2), value: toastText)
+        .task { await store.load()
+            // 1.2.6 预览强制刷新：版本变化（刚装新版）立即通知系统重拉，
+            // 否则 10 分钟节流。旧版 30 分钟节流+固定图名，重启仍旧图。
+            let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
+            let lastVer = UserDefaults.standard.string(forKey: "topShelfVersion") ?? ""
+            let last = UserDefaults.standard.double(forKey: "topShelfRefresh")
+            if ver != lastVer || Date().timeIntervalSince1970 - last > 600 {
+                UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "topShelfRefresh")
+                UserDefaults.standard.set(ver, forKey: "topShelfVersion")
+                TVTopShelfContentProvider.topShelfContentDidChange()
+            }
+            openPending(); openLastChannel() }
+        .task { // 首页截图每分钟更新最新帧，播放中不刷省资源
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 60_000_000_000)
+                if playing == nil { snapBucket = Int(Date().timeIntervalSince1970 / 60) }
+            }
+        }
+        .onChange(of: store.channels.count) { _, n in
+            // 1.2.5 频道一到就进上次频道，不等节目单后台加载完
+            if n > 0 { openPending(); openLastChannel() }
+        }
+        .onOpenURL { url in
+            // Top Shelf 点击频道直达直播
+            pendingChannel = url.lastPathComponent.removingPercentEncoding ?? url.lastPathComponent
+            openPending()
+        }
+        .onPlayPauseCommand {
+            if playing == nil, let n = focusedCard {
+                library.toggleFavorite(n)
+                toastText = library.isFavorite(n) ? "★ 已收藏 \(n)" : "已取消收藏 \(n)"
+                let shown = toastText
+                Task { try? await Task.sleep(nanoseconds: 1_600_000_000)
+                       if toastText == shown { toastText = "" } }
+            }
+        }
+        .fullScreenCover(item: $playing) { ch in
+            PlayerView(store: store, channel: ch, onExit: { didAutoOpen = true; playing = nil },
+                       onChannelChange: { lastChannel = $0.name; if recordProgress { library.recordRecent($0.name) } })
+        }
+    }
+    // CI type-check 拆分:顶栏/卡片各自子视图,布局/焦点不变
+    var topBar: some View {
                     ZStack(alignment: .center) {
                         HStack(spacing: 2) {
                             topItem("最近播放", icon: "clock.arrow.circlepath", label: "最近播放") {
@@ -536,25 +618,8 @@ struct ContentView: View {
                         .fixedSize()
                         }.allowsHitTesting(false)
                     }.padding(.horizontal, 48).padding(.top, 28)
-                    if homePage == "settings" {
-                        SettingsView(store: store)
-                    } else if homePage == "config" {
-                        SettingsView(store: store)  // 2.1.3 配置融入设置
-                    } else if homePage == "search" {
-                        searchView
-                    } else if selectedGroup == "收藏" && library.favorites.isEmpty {
-                        VStack(spacing: 20) {
-                            Spacer()
-                            Image(systemName: "star").font(.system(size: 80)).foregroundStyle(Color(red:0.16,green:0.22,blue:0.32).opacity(0.5))
-                            Text("未收藏任何频道").font(.title2.bold()).foregroundStyle(Color(red:0.16,green:0.22,blue:0.32))
-                            Text("聚焦频道卡按播放/暂停键收藏").font(.title3).foregroundStyle(Color(red:0.16,green:0.22,blue:0.32).opacity(0.6))
-                            Spacer()
-                        }
-                    } else {
-                    // 预览卡片墙（5 列等比例缩小，上下 3 整行+第 4 行露头，仿 APTV）
-                    ScrollView {
-                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 32), count: min(6, max(3, gridColumns))), spacing: 20) {
-                            ForEach(Array(currentChannels.enumerated()), id: \.element.id) { idx, ch in
+    }
+    func channelCard(_ idx: Int, _ ch: Channel) -> some View {
                                 Button { didAutoOpen = true; playing = ch; lastChannel = ch.name; if recordProgress { library.recordRecent(ch.name) } } label: {
                                     VStack(alignment: .leading, spacing: 4) {
                                         // 2.0.3 预览统一16:9等高：截图源图比例不一，
@@ -626,64 +691,6 @@ struct ContentView: View {
                                     }
                                 }.buttonStyle(ChannelCardStyle(focused: focusedCard == ch.name))
                                 .focused($focusedCard, equals: ch.name)
-                            }
-                        }.padding(.horizontal, 64).padding(.vertical, 12)
-                    }
-
-                    }
-                }
-            }
-        }
-        .overlay(alignment: .bottom) {
-            if !toastText.isEmpty {
-                Text(toastText).font(.system(size: 25, weight: .semibold)).foregroundStyle(.white)
-                    .padding(.horizontal, 28).padding(.vertical, 14)
-                    .background(Color(red: 0.12, green: 0.16, blue: 0.25).opacity(0.9))
-                    .clipShape(Capsule()).shadow(color: .black.opacity(0.3), radius: 14, y: 6)
-                    .padding(.bottom, 36).transition(.opacity)
-            }
-        }
-        .animation(.easeOut(duration: 0.2), value: toastText)
-        .task { await store.load()
-            // 1.2.6 预览强制刷新：版本变化（刚装新版）立即通知系统重拉，
-            // 否则 10 分钟节流。旧版 30 分钟节流+固定图名，重启仍旧图。
-            let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
-            let lastVer = UserDefaults.standard.string(forKey: "topShelfVersion") ?? ""
-            let last = UserDefaults.standard.double(forKey: "topShelfRefresh")
-            if ver != lastVer || Date().timeIntervalSince1970 - last > 600 {
-                UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "topShelfRefresh")
-                UserDefaults.standard.set(ver, forKey: "topShelfVersion")
-                TVTopShelfContentProvider.topShelfContentDidChange()
-            }
-            openPending(); openLastChannel() }
-        .task { // 首页截图每分钟更新最新帧，播放中不刷省资源
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 60_000_000_000)
-                if playing == nil { snapBucket = Int(Date().timeIntervalSince1970 / 60) }
-            }
-        }
-        .onChange(of: store.channels.count) { _, n in
-            // 1.2.5 频道一到就进上次频道，不等节目单后台加载完
-            if n > 0 { openPending(); openLastChannel() }
-        }
-        .onOpenURL { url in
-            // Top Shelf 点击频道直达直播
-            pendingChannel = url.lastPathComponent.removingPercentEncoding ?? url.lastPathComponent
-            openPending()
-        }
-        .onPlayPauseCommand {
-            if playing == nil, let n = focusedCard {
-                library.toggleFavorite(n)
-                toastText = library.isFavorite(n) ? "★ 已收藏 \(n)" : "已取消收藏 \(n)"
-                let shown = toastText
-                Task { try? await Task.sleep(nanoseconds: 1_600_000_000)
-                       if toastText == shown { toastText = "" } }
-            }
-        }
-        .fullScreenCover(item: $playing) { ch in
-            PlayerView(store: store, channel: ch, onExit: { didAutoOpen = true; playing = nil },
-                       onChannelChange: { lastChannel = $0.name; if recordProgress { library.recordRecent($0.name) } })
-        }
     }
     // 冷启动/被系统回收后重开：自动进上次频道直播（v7 只写 lastChannel 从不读）
     func openLastChannel() {

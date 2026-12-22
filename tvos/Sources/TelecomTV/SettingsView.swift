@@ -90,27 +90,9 @@ struct SettingsView: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 44) {
-            VStack(alignment: .leading, spacing: 16) {
-                Text("设置").font(.system(size: 60, weight: .black)).foregroundStyle(Color(red: 0.13, green: 0.18, blue: 0.27))
-                Image(systemName: "tv.fill").font(.system(size: 96)).foregroundStyle(Color(red: 0.13, green: 0.18, blue: 0.27).opacity(0.8))
-                Text("电信TV \(version)").font(.system(size: 32, weight: .bold)).foregroundStyle(Color(red: 0.13, green: 0.18, blue: 0.27))
-                Text("当前网络类型 IPv4").font(.system(size: 25)).foregroundStyle(Color(red: 0.13, green: 0.18, blue: 0.27).opacity(0.65))
-                Text("界面布局借鉴 APTV，代码自研").font(.system(size: 21)).foregroundStyle(Color(red: 0.13, green: 0.18, blue: 0.27).opacity(0.5))
-                Spacer()
-            }.frame(width: 360, alignment: .leading).padding(.leading, 56).padding(.top, 26)
+            settingsLeftColumn
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    generalSection
-                    videoSection
-                    videoSection2
-                    channelSection
-                    guideSection
-                    configSection
-                    advancedSection
-                }
-                .padding(.horizontal, 8).padding(.trailing, 56).padding(.bottom, 60)
-            }
+            settingsScrollColumn
         }
 
         .overlay { if showColumnPicker { columnPicker } }
@@ -132,19 +114,7 @@ struct SettingsView: View {
                 Text("首屏列数").font(.system(size: 34, weight: .bold))
                     .foregroundStyle(Color(red: 0.13, green: 0.18, blue: 0.27))
                 ForEach(3...6, id: \.self) { n in
-                    Button {
-                        gridColumns = n; showColumnPicker = false
-                    } label: {
-                        HStack {
-                            Text("\(n) 列").font(.system(size: 28, weight: .semibold))
-                            Spacer()
-                            if gridColumns == n { Image(systemName: "checkmark") }
-                        }
-                        .foregroundStyle(Color(red: 0.13, green: 0.18, blue: 0.27))
-                        .padding(.horizontal, 30).frame(width: 420, height: 68)
-                        .background(focus == "col:\(n)" || gridColumns == n ? Color.white : Color.white.opacity(0.55))
-                        .clipShape(Capsule())
-                    }.buttonStyle(RowButtonStyle()).focused($focus, equals: "col:\(n)")
+                    columnButton(n)
                 }
                 Button { showColumnPicker = false } label: {
                     Text("取消").font(.system(size: 28, weight: .medium))
@@ -159,6 +129,47 @@ struct SettingsView: View {
             .shadow(color: .black.opacity(0.35), radius: 30, y: 12)
         }
         .transition(.opacity)
+    }
+
+    // CI type-check 拆分:左栏/列表/列数按钮各自子视图,布局/焦点不变
+    var settingsLeftColumn: some View {
+            VStack(alignment: .leading, spacing: 16) {
+                Text("设置").font(.system(size: 60, weight: .black)).foregroundStyle(Color(red: 0.13, green: 0.18, blue: 0.27))
+                Image(systemName: "tv.fill").font(.system(size: 96)).foregroundStyle(Color(red: 0.13, green: 0.18, blue: 0.27).opacity(0.8))
+                Text("电信TV \(version)").font(.system(size: 32, weight: .bold)).foregroundStyle(Color(red: 0.13, green: 0.18, blue: 0.27))
+                Text("当前网络类型 IPv4").font(.system(size: 25)).foregroundStyle(Color(red: 0.13, green: 0.18, blue: 0.27).opacity(0.65))
+                Text("界面布局借鉴 APTV，代码自研").font(.system(size: 21)).foregroundStyle(Color(red: 0.13, green: 0.18, blue: 0.27).opacity(0.5))
+                Spacer()
+            }.frame(width: 360, alignment: .leading).padding(.leading, 56).padding(.top, 26)
+    }
+    var settingsScrollColumn: some View {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    generalSection
+                    videoSection
+                    videoSection2
+                    channelSection
+                    guideSection
+                    configSection
+                    advancedSection
+                }
+                .padding(.horizontal, 8).padding(.trailing, 56).padding(.bottom, 60)
+            }
+    }
+    func columnButton(_ n: Int) -> some View {
+                    Button {
+                        gridColumns = n; showColumnPicker = false
+                    } label: {
+                        HStack {
+                            Text("\(n) 列").font(.system(size: 28, weight: .semibold))
+                            Spacer()
+                            if gridColumns == n { Image(systemName: "checkmark") }
+                        }
+                        .foregroundStyle(Color(red: 0.13, green: 0.18, blue: 0.27))
+                        .padding(.horizontal, 30).frame(width: 420, height: 68)
+                        .background(focus == "col:\(n)" || gridColumns == n ? Color.white : Color.white.opacity(0.55))
+                        .clipShape(Capsule())
+                    }.buttonStyle(RowButtonStyle()).focused($focus, equals: "col:\(n)")
     }
 
     @ViewBuilder var generalSection: some View {

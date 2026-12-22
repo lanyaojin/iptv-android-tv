@@ -782,6 +782,21 @@ lastFrameURL = channel.snapshotURL(bucket: Int(Date().timeIntervalSince1970 / 60
         return ZStack {
             Color.clear.background(.ultraThinMaterial.opacity(0.10)).background(.black.opacity(0.08)).ignoresSafeArea()  // 2.0.3 恢复2.0.0玻璃透明（2.0.1压暗系误改，用户未要求），只保留贴边放大
           HStack(spacing: 16) {
+            guideCategoryColumn
+            guideChannelColumn(g, chans)
+            guideProgramColumn(items, liveID)
+          }
+          // 1.2.6 排版修复：内容收进安全区（旧版 ignoresSafeArea 贴边溢出、
+          // 焦点框出界、右列贴边），背景单独全屏。
+          .padding(.horizontal, 16).padding(.vertical, 16)  // 2.0.1 边距约1/3贴边+整体放大（用户19:50定调）：弃安全区叠加（原有效边距约90+），显式24贴边且不裁切
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
+          .ignoresSafeArea()
+          .transaction { $0.animation = nil }  // 2.0.1 关隐式动画：滚动/焦点移动时行位移动画与直播字幕错位叠字
+        }
+    }
+
+    // CI type-check 拆分:三栏各自子视图,布局/焦点不变
+    var guideCategoryColumn: some View {
             // 分类
             VStack(alignment: .leading, spacing: 12) {
                 Text("分类").font(.title3.bold()).foregroundStyle(TVTheme.primary).padding(.horizontal,16).padding(.vertical,6).background(Color.black.opacity(0.5)).clipShape(Capsule())
@@ -799,6 +814,8 @@ lastFrameURL = channel.snapshotURL(bucket: Int(Date().timeIntervalSince1970 / 60
                 }
                 Spacer()
             }.padding(16).frame(width: 264).frame(maxHeight: .infinity, alignment: .top).background(.ultraThinMaterial.opacity(0.10)).background(Color.black.opacity(0.08)).clipShape(RoundedRectangle(cornerRadius: 24)).focusSection()
+    }
+    func guideChannelColumn(_ g: String, _ chans: [Channel]) -> some View {
             // 频道
             VStack(alignment: .leading, spacing: 12) {
                 Text(g).font(.title3.bold()).foregroundStyle(TVTheme.primary).padding(.horizontal,16).padding(.vertical,6).background(Color.black.opacity(0.5)).clipShape(Capsule())
@@ -846,6 +863,8 @@ lastFrameURL = channel.snapshotURL(bucket: Int(Date().timeIntervalSince1970 / 60
                 .onAppear { chProxy.scrollTo("ch:\(channel.name)", anchor: .center) }
                 }
             }.padding(16).frame(width: 500).frame(maxHeight: .infinity, alignment: .top).background(.ultraThinMaterial.opacity(0.10)).background(Color.black.opacity(0.08)).clipShape(RoundedRectangle(cornerRadius: 24)).focusSection()
+    }
+    func guideProgramColumn(_ items: [ReplayItem], _ liveID: String?) -> some View {
             // 节目
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
@@ -916,14 +935,6 @@ lastFrameURL = channel.snapshotURL(bucket: Int(Date().timeIntervalSince1970 / 60
                     }
                 }
             }.padding(16).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top).background(.ultraThinMaterial.opacity(0.10)).background(Color.black.opacity(0.08)).clipShape(RoundedRectangle(cornerRadius: 24)).focusSection()
-          }
-          // 1.2.6 排版修复：内容收进安全区（旧版 ignoresSafeArea 贴边溢出、
-          // 焦点框出界、右列贴边），背景单独全屏。
-          .padding(.horizontal, 16).padding(.vertical, 16)  // 2.0.1 边距约1/3贴边+整体放大（用户19:50定调）：弃安全区叠加（原有效边距约90+），显式24贴边且不裁切
-          .frame(maxWidth: .infinity, maxHeight: .infinity)
-          .ignoresSafeArea()
-          .transaction { $0.animation = nil }  // 2.0.1 关隐式动画：滚动/焦点移动时行位移动画与直播字幕错位叠字
-        }
     }
 
     func panelShell<Content: View>(title: String, @ViewBuilder content: () -> Content) -> some View {
