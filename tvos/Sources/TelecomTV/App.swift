@@ -403,39 +403,41 @@ struct LogoView: View {
 }
 
 
-// 2.0 深色统一 chips：selected 墨绿底白字；focused 白描边不放大
-// （借鉴 Nuvio 焦点描边，放大是墙面跳动/裁切元凶）。
-struct GroupChipStyle: ButtonStyle {
+// 2.1.3 顶栏单条胶囊内单项（仿 APTV 照片）：图标+小字，深蓝灰字，
+// 选中项内嵌稍深胶囊底，焦点加白描边；整条胶囊底在 ContentView 统一绘制。
+struct TopBarItemStyle: ButtonStyle {
     let selected: Bool
     let focused: Bool
     func makeBody(configuration: Configuration) -> some View {
-        return configuration.label
-            .foregroundStyle(.white)
-            .frame(width: 150, height: 64, alignment: .center)
-            .background(selected ? TVTheme.accent : Color.white.opacity(0.14))
+        configuration.label
+            .foregroundStyle(Color(red: 0.16, green: 0.22, blue: 0.32))
+            .padding(.horizontal, 20).frame(height: 58)
+            .background(selected ? Color(red: 0.62, green: 0.72, blue: 0.85).opacity(0.85) : Color.clear)
             .clipShape(Capsule())
-            .overlay(Capsule().strokeBorder(focused ? Color.white : Color.white.opacity(0.18),
-                                            lineWidth: focused ? 4 : 1.5))
-            .shadow(color: .black.opacity(focused ? 0.5 : 0.15), radius: focused ? 14 : 4, y: focused ? 6 : 2)
+            .overlay(Capsule().strokeBorder(focused ? Color.white : Color.clear, lineWidth: 3))
+            .shadow(color: .black.opacity(focused ? 0.25 : 0), radius: 8, y: 3)
             .animation(TVTheme.focusAnim, value: focused)
     }
 }
 
-// 2.0 频道卡焦点：不放大，白描边 5pt+阴影（替代系统 .card 放大）
+// 2.1.3 预览卡：无卡片底，未选中预览图黑边框，选中微放大+边框变窄变蓝
 struct ChannelCardStyle: ButtonStyle {
     let focused: Bool
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .padding(12)
-            .background(TVTheme.cardBG)
-            .clipShape(RoundedRectangle(cornerRadius: TVTheme.Radius.card + 6))
-            .overlay(RoundedRectangle(cornerRadius: TVTheme.Radius.card + 6)
-                .strokeBorder(focused ? Color.white : Color.white.opacity(0.10),
-                              lineWidth: focused ? 5 : 1))
-            .shadow(color: .black.opacity(focused ? 0.55 : 0.2), radius: focused ? 18 : 6, y: 6)
-            .scaleEffect(configuration.isPressed ? 0.985 : 1.0)
-            .animation(TVTheme.focusAnim, value: focused)
+            .scaleEffect(configuration.isPressed ? 0.99 : (focused ? 1.035 : 1.0))
+            .shadow(color: .black.opacity(focused ? 0.35 : 0.12), radius: focused ? 18 : 6, y: focused ? 10 : 4)
+            .animation(.easeOut(duration: 0.16), value: focused)
+            .zIndex(focused ? 1 : 0)
     }
+}
+
+// 分组精简两字：央视/卫视/安徽…（去电信TV-等前缀后取前两字）
+func shortGroup(_ g: String) -> String {
+    var t = g
+    for p in ["电信TV-", "电信TV", "电信-", "电信"] where t.hasPrefix(p) { t = String(t.dropFirst(p.count)) }
+    t = t.trimmingCharacters(in: .whitespaces)
+    return t.count > 2 ? String(t.prefix(2)) : t
 }
 
 struct ContentView: View {
@@ -470,87 +472,78 @@ struct ContentView: View {
 
     var body: some View {
         ZStack {
-            // 2.0.6 首页直播背景：上次频道最新截图铺满+轻模糊压暗，
-            // 不再纯黑单调；无上次频道/截图失败回退深色渐变。
-            LinearGradient(colors: lightHome ? [Color(white: 0.82), Color(white: 0.68)] : [TVTheme.bg, TVTheme.bgDeep],
+            // 2.1.3 浅蓝背景（仿 APTV 照片），干净无截图模糊层
+            LinearGradient(colors: [Color(red: 0.86, green: 0.91, blue: 0.98),
+                                    Color(red: 0.74, green: 0.83, blue: 0.94)],
                            startPoint: .top, endPoint: .bottom).ignoresSafeArea()
-            if let bgCh = store.channels.first(where: { $0.name == lastChannel }),
-               let bgURL = bgCh.snapshotURL(bucket: snapBucket) {
-                AsyncImage(url: bgURL) { phase in
-                    if let img = phase.image {
-                        img.resizable().scaledToFill().blur(radius: 18)
-                    }
-                }.ignoresSafeArea()
-                Color.black.opacity(0.42).ignoresSafeArea()
-            }
             if store.loading || splashPending {
                 VStack(spacing: 30) {
-                    Text("电信TV").font(.system(size: 90, weight: .black)).foregroundStyle(.white)
+                    Text("电信TV").font(.system(size: 90, weight: .black)).foregroundStyle(Color(red:0.16,green:0.22,blue:0.32))
                     ProgressView().scaleEffect(1.6)
-                    Text("加载频道…").font(.title3.weight(.medium)).foregroundStyle(.white.opacity(0.62))
+                    Text("加载频道…").font(.title3.weight(.medium)).foregroundStyle(Color(red:0.16,green:0.22,blue:0.32).opacity(0.62))
                 }
             } else if let e = store.error, store.channels.isEmpty {
                 VStack(spacing: 24) {
-                    Text(e).font(.title2).foregroundStyle(.white)
+                    Text(e).font(.title2).foregroundStyle(Color(red:0.16,green:0.22,blue:0.32))
                     Button("重试") { Task { await store.load() } }
                 }
             } else {
                 VStack(spacing: 18) {
-                    // 2.1.2 顶栏胶囊标签（仿 APTV）：最近播放/分组/收藏/配置/设置/搜索 + 右上时钟
-                    ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 10) {
-                        Button { homePage = "channels"; selectedGroup = "最近播放" } label: {
-                            Text("最近播放").font(.title3.weight(.bold)).lineLimit(1)
-                        }.buttonStyle(GroupChipStyle(selected: homePage == "channels" && selectedGroup == "最近播放", focused: focusedGroup == "最近播放"))
-                        .focused($focusedGroup, equals: "最近播放")
-                        ForEach(store.groups, id: \.0) { g, chans in
-                            Button { homePage = "channels"; selectedGroup = g } label: {
-                                Text("电信TV-\(g)").font(.title3.weight(.bold)).lineLimit(1).minimumScaleFactor(0.7)
+                    // 2.1.3 顶栏：单条胶囊（图标+两字分组）+ 右上时钟（仿 APTV 照片）
+                    HStack(alignment: .center, spacing: 24) {
+                        HStack(spacing: 2) {
+                            topItem("最近播放", icon: "clock.arrow.circlepath", label: "最近播放") {
+                                homePage = "channels"; selectedGroup = "最近播放" }
+                            topItem("快速", icon: "play.rectangle", label: "快速") {
+                                homePage = "channels"; selectedGroup = "快速" }
+                            ForEach(store.groups, id: \.0) { g, _ in
+                                topItem(g, icon: "globe", label: shortGroup(g)) {
+                                    homePage = "channels"; selectedGroup = g }
                             }
-                            .buttonStyle(GroupChipStyle(selected: homePage == "channels" && (selectedGroup ?? store.groups.first?.0) == g, focused: focusedGroup == g))
-                            .focused($focusedGroup, equals: g)
+                            topItem("收藏", icon: "heart", label: "收藏") {
+                                homePage = "channels"; selectedGroup = "收藏" }
+                            topItem("config", icon: "folder", label: "配置") { homePage = "config" }
+                            topItem("settings", icon: "gearshape", label: "设置") { homePage = "settings" }
+                            topItem("search", icon: "magnifyingglass", label: "") { homePage = "search" }
                         }
-                        Button { homePage = "channels"; selectedGroup = "收藏" } label: {
-                            Text("收藏").font(.title3.weight(.bold)).lineLimit(1)
-                        }.buttonStyle(GroupChipStyle(selected: homePage == "channels" && selectedGroup == "收藏", focused: focusedGroup == "收藏"))
-                        .focused($focusedGroup, equals: "收藏")
-                        Button { homePage = "config" } label: { Text("配置").font(.title3.weight(.bold)) }
-                            .buttonStyle(GroupChipStyle(selected: homePage == "config", focused: focusedGroup == "config"))
-                            .focused($focusedGroup, equals: "config")
-                        Button { homePage = "settings" } label: { Text("设置").font(.title3.weight(.bold)) }
-                            .buttonStyle(GroupChipStyle(selected: homePage == "settings", focused: focusedGroup == "settings"))
-                            .focused($focusedGroup, equals: "settings")
-                        Button { homePage = "search" } label: { Text("搜索").font(.title3.weight(.bold)) }
-                            .buttonStyle(GroupChipStyle(selected: homePage == "search", focused: focusedGroup == "search"))
-                            .focused($focusedGroup, equals: "search")
-                        Spacer()
-                        VStack(spacing: 2) {
-                            Text(Date.now, format: .dateTime.hour(.twoDigits(amPM: .omitted)).minute())
-                                .font(.title3.weight(.semibold).monospacedDigit()).foregroundStyle(.white).lineLimit(1)
-                            Text(Date.now, format: .dateTime.month().day().weekday())
-                                .font(.caption).foregroundStyle(.white.opacity(0.7)).lineLimit(1)
-                        }.frame(width: 200, height: 64)
-                        .background(.white.opacity(0.14)).clipShape(Capsule())
-                    }.padding(.horizontal, 40).padding(.top, 24)
-                    }
+                        .padding(.horizontal, 14).padding(.vertical, 8)
+                        .background(Color(red: 0.78, green: 0.85, blue: 0.93).opacity(0.9))
+                        .clipShape(Capsule())
+                        .shadow(color: .black.opacity(0.12), radius: 10, y: 4)
+                        Spacer(minLength: 0)
+                        TimelineView(.periodic(from: .now, by: 1)) { ctx in
+                            VStack(spacing: 0) {
+                                Text(ctx.date, format: .dateTime.hour(.twoDigits(amPM: .omitted)).minute().second())
+                                    .font(.system(size: 40, weight: .medium).monospacedDigit())
+                                    .foregroundStyle(Color(red: 0.16, green: 0.22, blue: 0.32)).lineLimit(1)
+                                Text(ctx.date, format: .dateTime.month().day().weekday(.abbreviated))
+                                    .font(.system(size: 20, weight: .medium))
+                                    .foregroundStyle(Color(red: 0.16, green: 0.22, blue: 0.32).opacity(0.6)).lineLimit(1)
+                            }
+                            .padding(.horizontal, 26).padding(.vertical, 10)
+                            .background(Color.white.opacity(0.45))
+                            .clipShape(RoundedRectangle(cornerRadius: 18))
+                        }
+                        .fixedSize()
+                    }.padding(.horizontal, 56).padding(.top, 28)
                     if homePage == "settings" {
                         SettingsView(store: store)
                     } else if homePage == "config" {
-                        ConfigView(store: store)
+                        SettingsView(store: store)  // 2.1.3 配置融入设置
                     } else if homePage == "search" {
                         searchView
                     } else if selectedGroup == "收藏" && library.favorites.isEmpty {
                         VStack(spacing: 20) {
                             Spacer()
-                            Image(systemName: "star").font(.system(size: 80)).foregroundStyle(.white.opacity(0.5))
-                            Text("未收藏任何频道").font(.title2.bold()).foregroundStyle(.white)
-                            Text("聚焦频道卡按播放/暂停键收藏").font(.title3).foregroundStyle(.white.opacity(0.6))
+                            Image(systemName: "star").font(.system(size: 80)).foregroundStyle(Color(red:0.16,green:0.22,blue:0.32).opacity(0.5))
+                            Text("未收藏任何频道").font(.title2.bold()).foregroundStyle(Color(red:0.16,green:0.22,blue:0.32))
+                            Text("聚焦频道卡按播放/暂停键收藏").font(.title3).foregroundStyle(Color(red:0.16,green:0.22,blue:0.32).opacity(0.6))
                             Spacer()
                         }
                     } else {
                     // 预览卡片墙（4 列，仿 APTV）
                     ScrollView {
-                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 24), count: gridColumns), spacing: 24) {
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 36), count: 4), spacing: 34) {
                             ForEach(Array(currentChannels.enumerated()), id: \.element.id) { idx, ch in
                                 Button { didAutoOpen = true; playing = ch; lastChannel = ch.name; if recordProgress { library.recordRecent(ch.name) } } label: {
                                     VStack(alignment: .leading, spacing: 8) {
@@ -558,8 +551,8 @@ struct ContentView: View {
                                         // 用GeometryReader定框+scaledToFill裁切，禁止原图尺寸撑高卡片
                                         GeometryReader { geo in
                                             ZStack(alignment: .topLeading) {
-                                                RoundedRectangle(cornerRadius: 16)
-                                                    .fill(Color(white: 0.30))
+                                                RoundedRectangle(cornerRadius: 14)
+                                                    .fill(Color.black)
                                                 if showPreview, let snap = ch.snapshotURL(bucket: snapBucket) {
                                                     AsyncImage(url: snap) { phase in
                                                         if let img = phase.image {
@@ -586,7 +579,7 @@ struct ContentView: View {
                                                             .clipShape(RoundedRectangle(cornerRadius: 8))
                                                             .frame(maxWidth: geo.size.width * 0.68, alignment: .leading)
                                                         Spacer(minLength: 0)
-                                                        Text(showGroupLabel ? ch.group : "")
+                                                        Text(showGroupLabel ? shortGroup(ch.group) : "")
                                                             .font(.callout.weight(.semibold))
                                                             .padding(.horizontal, 10).padding(.vertical, 3)
                                                             .background(.black.opacity(0.55)).foregroundStyle(.white)
@@ -595,41 +588,55 @@ struct ContentView: View {
                                                 }.padding(12)
                                             }
                                             .frame(width: geo.size.width, height: geo.size.height)
-                                            .clipShape(RoundedRectangle(cornerRadius: 16))
-                                            .overlay(RoundedRectangle(cornerRadius: 16)
-                                                .strokeBorder(.white.opacity(0.35), lineWidth: 1))
+                                            .clipShape(RoundedRectangle(cornerRadius: 14))
+                                            .overlay(RoundedRectangle(cornerRadius: 14)
+                                                .strokeBorder(focusedCard == ch.name
+                                                    ? Color(red: 0.25, green: 0.55, blue: 0.95) : Color.black,
+                                                    lineWidth: focusedCard == ch.name ? 3 : 7))
                                                                                 }.frame(maxWidth: .infinity).aspectRatio(16/9, contentMode: .fit)
-                                        // 2.0.4 下方一行汉字节目名，半透明文字框，无时间无可回看
+                                        // 2.1.3 卡下：频道名完整 + 台标右对齐；次行当前节目名+时段；进度细条
                                         HStack(alignment: .center, spacing: 10) {
-                                            if appLogo { LogoView(logo: ch.logo, name: ch.name, w: 52, h: 30) }
-                                            Text(ch.name).font(.callout.bold()).foregroundStyle(.white).lineLimit(1)
-                                            Text(store.currentProgram(for: ch)?.program ?? "—")
-                                                .font(.callout.weight(.semibold)).foregroundStyle(.white)
-                                                .lineLimit(1).truncationMode(.tail)
-                                                .padding(.horizontal, 10).padding(.vertical, 3)
-                                                .background(.black.opacity(0.55))
-                                                .clipShape(RoundedRectangle(cornerRadius: 8))
-                                            Spacer(minLength: 0)
+                                            Text(ch.name).font(.system(size: 29, weight: .semibold))
+                                                .foregroundStyle(Color(red: 0.13, green: 0.18, blue: 0.27))
+                                                .lineLimit(1).minimumScaleFactor(0.55)
                                             if library.isFavorite(ch.name) {
-                                                Image(systemName: "star.fill").foregroundStyle(.yellow)
+                                                Image(systemName: "star.fill").font(.system(size: 22)).foregroundStyle(.orange)
                                             }
-                                        }.padding(.horizontal, 8).frame(height: 40)
-                                        // 进度条固定占位，无节目数据也等高
-                                        ProgressBar(value: store.currentProgram(for: ch)?.progress ?? 0)
-                                            .padding(.horizontal, 8)
+                                            Spacer(minLength: 6)
+                                            if appLogo, let lg = ch.logo, let u = URL(string: lg) {
+                                                AsyncImage(url: u) { img in
+                                                    img.resizable().scaledToFit()
+                                                } placeholder: { Color.clear }
+                                                .frame(width: 84, height: 32)
+                                            }
+                                        }.padding(.horizontal, 4).frame(height: 38)
+                                        HStack(spacing: 10) {
+                                            Text(store.currentProgram(for: ch)?.program ?? "暂无节目信息")
+                                                .font(.system(size: 24, weight: .regular))
+                                                .foregroundStyle(Color(red: 0.13, green: 0.18, blue: 0.27).opacity(0.68))
+                                                .lineLimit(1).truncationMode(.tail)
+                                            Spacer(minLength: 6)
+                                            if let p = store.currentProgram(for: ch), !p.timeRange.isEmpty {
+                                                Text(p.timeRange).font(.system(size: 21).monospacedDigit())
+                                                    .foregroundStyle(Color(red: 0.13, green: 0.18, blue: 0.27).opacity(0.5))
+                                                    .lineLimit(1).fixedSize()
+                                            }
+                                        }.padding(.horizontal, 4).frame(height: 32)
+                                        ProgressBar(value: store.currentProgram(for: ch)?.progress ?? 0, height: 3)
+                                            .padding(.horizontal, 4)
                                             .opacity(showDelay && store.currentProgram(for: ch)?.progress != nil ? 1 : 0)
                                     }
                                 }.buttonStyle(ChannelCardStyle(focused: focusedCard == ch.name))
                                 .focused($focusedCard, equals: ch.name)
                             }
-                        }.padding(.horizontal, 40).padding(.vertical, 18)
+                        }.padding(.horizontal, 64).padding(.vertical, 22)
                     }
                     HStack {
                         Spacer()
                         Text("按下 ▶|| 收藏 · 左键节目单 · 右键备选线路")
-                            .font(.callout).foregroundStyle(.white.opacity(0.55))
+                            .font(.callout).foregroundStyle(Color(red:0.16,green:0.22,blue:0.32).opacity(0.65))
                             .padding(.horizontal, 16).padding(.vertical, 6)
-                            .background(.black.opacity(0.4)).clipShape(Capsule())
+                            .background(Color.white.opacity(0.45)).clipShape(Capsule())
                     }.padding(.horizontal, 40).padding(.bottom, 16)
                     }
                 }
@@ -685,6 +692,21 @@ struct ContentView: View {
               let ch = store.channels.first(where: { $0.name == pendingChannel }) else { return }
         playing = ch; lastChannel = ch.name; pendingChannel = ""
     }
+    @ViewBuilder func topItem(_ id: String, icon: String, label: String, action: @escaping () -> Void) -> some View {
+        let selected = (id == "config" || id == "settings" || id == "search")
+            ? homePage == id
+            : (homePage == "channels" && (selectedGroup ?? store.groups.first?.0) == id)
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Image(systemName: icon).font(.system(size: 24, weight: .medium))
+                if !label.isEmpty {
+                    Text(label).font(.system(size: 26, weight: .semibold)).lineLimit(1).fixedSize()
+                }
+            }
+        }
+        .buttonStyle(TopBarItemStyle(selected: selected, focused: focusedGroup == id))
+        .focused($focusedGroup, equals: id)
+    }
     var searchView: some View {
         VStack(alignment: .leading, spacing: 20) {
             TextField("搜索频道或节目", text: $searchText)
@@ -700,14 +722,14 @@ struct ContentView: View {
                             HStack(spacing: 16) {
                                 LogoView(logo: ch.logo, name: ch.name, w: 84, h: 48)
                                 VStack(alignment: .leading, spacing: 4) {
-                                    Text(ch.name).font(.title3.bold()).foregroundStyle(.white)
+                                    Text(ch.name).font(.title3.bold()).foregroundStyle(Color(red:0.13,green:0.18,blue:0.27))
                                     Text(store.currentProgram(for: ch)?.program ?? ch.group)
-                                        .font(.callout).foregroundStyle(.white.opacity(0.65)).lineLimit(1)
+                                        .font(.callout).foregroundStyle(Color(red:0.13,green:0.18,blue:0.27).opacity(0.65)).lineLimit(1)
                                 }
                                 Spacer()
-                                Text(ch.group).font(.callout).foregroundStyle(.white.opacity(0.55))
+                                Text(shortGroup(ch.group)).font(.callout).foregroundStyle(Color(red:0.13,green:0.18,blue:0.27).opacity(0.55))
                             }.padding(.horizontal, 24).frame(height: 84)
-                            .background(Color.white.opacity(0.08))
+                            .background(Color.white.opacity(0.5))
                             .clipShape(RoundedRectangle(cornerRadius: 16))
                         }.buttonStyle(RowButtonStyle())
                     }
@@ -719,6 +741,7 @@ struct ContentView: View {
         if selectedGroup == "收藏" {
             return library.favorites.compactMap { n in store.channels.first { $0.name == n } }
         }
+        if selectedGroup == "快速" { return store.channels }
         if selectedGroup == "最近播放" || selectedGroup == "最近" {
             return library.recents.compactMap { n in store.channels.first { $0.name == n } }
         }

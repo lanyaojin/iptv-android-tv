@@ -27,31 +27,32 @@ struct SettingsView: View {
     @AppStorage("lightHome") var lightHome = false
     @State var cacheText = ""
     @State var cleared = false
+    @State var refreshed = false
 
     var version: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.1.2"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.1.3"
     }
-    func rowFG(_ id: String) -> Color { focus == id ? .black : .white }
-    func rowFG2(_ id: String) -> Color { focus == id ? Color.black.opacity(0.6) : Color.white.opacity(0.65) }
+    func rowFG(_ id: String) -> Color { Color(red: 0.13, green: 0.18, blue: 0.27) }
+    func rowFG2(_ id: String) -> Color { Color(red: 0.13, green: 0.18, blue: 0.27).opacity(0.6) }
 
     @ViewBuilder func toggleRow(_ id: String, _ title: String, _ desc: String, _ binding: Binding<Bool>) -> some View {
         Button { binding.wrappedValue.toggle() } label: {
             HStack(spacing: 16) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(title).font(.title3.weight(.semibold)).foregroundStyle(rowFG(id))
+                    Text(title).font(.system(size: 27, weight: .semibold)).foregroundStyle(rowFG(id))
                     if !desc.isEmpty {
-                        Text(desc).font(.callout).foregroundStyle(rowFG2(id)).lineLimit(1)
+                        Text(desc).font(.system(size: 22)).foregroundStyle(rowFG2(id)).lineLimit(1)
                     }
                 }
                 Spacer()
-                Capsule().fill(binding.wrappedValue ? Color.red : Color.white.opacity(0.25))
-                    .frame(width: 76, height: 42)
+                Capsule().fill(binding.wrappedValue ? Color.red : Color(red:0.55,green:0.62,blue:0.72))
+                    .frame(width: 68, height: 38)
                     .overlay(alignment: binding.wrappedValue ? .trailing : .leading) {
-                        Circle().fill(.white).frame(width: 36, height: 36).padding(3)
+                        Circle().fill(.white).frame(width: 32, height: 32).padding(3)
                     }
             }
-            .padding(.horizontal, 28).frame(height: 84)
-            .background(focus == id ? Color.white.opacity(0.95) : Color.white.opacity(0.08))
+            .padding(.horizontal, 26).frame(height: 72)
+            .background(focus == id ? Color.white.opacity(0.96) : Color.white.opacity(0.45))
             .clipShape(RoundedRectangle(cornerRadius: 18))
         }.buttonStyle(RowButtonStyle()).focused($focus, equals: id)
     }
@@ -59,43 +60,43 @@ struct SettingsView: View {
     @ViewBuilder func cycleRow(_ id: String, _ title: String, _ value: String, _ action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 16) {
-                Text(title).font(.title3.weight(.semibold)).foregroundStyle(rowFG(id))
+                Text(title).font(.system(size: 27, weight: .semibold)).foregroundStyle(rowFG(id))
                 Spacer()
-                Text(value).font(.title3.weight(.medium)).foregroundStyle(rowFG2(id))
+                Text(value).font(.system(size: 26, weight: .medium)).foregroundStyle(rowFG2(id))
                 Image(systemName: "chevron.left.chevron.right").foregroundStyle(rowFG2(id))
             }
-            .padding(.horizontal, 28).frame(height: 84)
-            .background(focus == id ? Color.white.opacity(0.95) : Color.white.opacity(0.08))
+            .padding(.horizontal, 26).frame(height: 72)
+            .background(focus == id ? Color.white.opacity(0.96) : Color.white.opacity(0.45))
             .clipShape(RoundedRectangle(cornerRadius: 18))
         }.buttonStyle(RowButtonStyle()).focused($focus, equals: id)
     }
 
     @ViewBuilder func infoRow(_ title: String, _ value: String) -> some View {
         HStack(spacing: 16) {
-            Text(title).font(.title3.weight(.semibold)).foregroundStyle(Color.white.opacity(0.55))
+            Text(title).font(.system(size: 27, weight: .semibold)).foregroundStyle(Color.white.opacity(0.55))
             Spacer()
-            Text(value).font(.title3.weight(.medium)).foregroundStyle(Color.white.opacity(0.45)).lineLimit(1)
+            Text(value).font(.system(size: 26, weight: .medium)).foregroundStyle(Color.white.opacity(0.45)).lineLimit(1)
         }
-        .padding(.horizontal, 28).frame(height: 84)
-        .background(Color.white.opacity(0.05))
+        .padding(.horizontal, 26).frame(height: 72)
+        .background(Color.white.opacity(0.32))
         .clipShape(RoundedRectangle(cornerRadius: 18))
     }
 
     @ViewBuilder func sectionTitle(_ t: String) -> some View {
-        Text(t).font(.title2.bold()).foregroundStyle(.white)
-            .padding(.top, 26).padding(.bottom, 4)
+        Text(t).font(.system(size: 31, weight: .bold)).foregroundStyle(Color(red: 0.13, green: 0.18, blue: 0.27))
+            .padding(.top, 22).padding(.bottom, 2)
     }
 
     var body: some View {
-        HStack(alignment: .top, spacing: 48) {
-            VStack(alignment: .leading, spacing: 22) {
-                Text("设置").font(.system(size: 84, weight: .black)).foregroundStyle(.white)
-                Image(systemName: "tv.fill").font(.system(size: 150)).foregroundStyle(Color.white.opacity(0.85))
-                Text("电信TV \(version)").font(.title2.bold()).foregroundStyle(.white)
-                Text("当前网络类型 IPv4").font(.title3).foregroundStyle(Color.white.opacity(0.65))
-                Text("界面布局借鉴 APTV，代码自研").font(.callout).foregroundStyle(Color.white.opacity(0.45))
+        HStack(alignment: .top, spacing: 44) {
+            VStack(alignment: .leading, spacing: 16) {
+                Text("设置").font(.system(size: 60, weight: .black)).foregroundStyle(Color(red: 0.13, green: 0.18, blue: 0.27))
+                Image(systemName: "tv.fill").font(.system(size: 96)).foregroundStyle(Color(red: 0.13, green: 0.18, blue: 0.27).opacity(0.8))
+                Text("电信TV \(version)").font(.system(size: 32, weight: .bold)).foregroundStyle(Color(red: 0.13, green: 0.18, blue: 0.27))
+                Text("当前网络类型 IPv4").font(.system(size: 25)).foregroundStyle(Color(red: 0.13, green: 0.18, blue: 0.27).opacity(0.65))
+                Text("界面布局借鉴 APTV，代码自研").font(.system(size: 21)).foregroundStyle(Color(red: 0.13, green: 0.18, blue: 0.27).opacity(0.5))
                 Spacer()
-            }.frame(width: 420, alignment: .leading).padding(.leading, 40).padding(.top, 30)
+            }.frame(width: 360, alignment: .leading).padding(.leading, 56).padding(.top, 26)
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
@@ -107,7 +108,7 @@ struct SettingsView: View {
                     configSection
                     advancedSection
                 }
-                .padding(.horizontal, 8).padding(.bottom, 60)
+                .padding(.horizontal, 8).padding(.trailing, 56).padding(.bottom, 60)
             }
         }
         .onAppear {
@@ -119,10 +120,7 @@ struct SettingsView: View {
     @ViewBuilder var generalSection: some View {
                 sectionTitle("通用")
                 infoRow("语言", "简体中文")
-                toggleRow("lightHome", "个性化", "浅色首页背景", $lightHome)
-                cycleRow("grid", "首屏样式", "\(gridColumns) 列网格") {
-                    gridColumns = gridColumns == 4 ? 5 : 4
-                }
+                infoRow("首屏样式", "4 列网格")
                 cycleRow("cache", "缓存", cleared ? "已清理" : cacheText) {
                     URLCache.shared.removeAllCachedResponses()
                     cleared = true; cacheText = "0 MB"
@@ -171,8 +169,12 @@ struct SettingsView: View {
 
     @ViewBuilder var configSection: some View {
                 sectionTitle("配置")
-                infoRow("电信源", "\(store.channels.count) 个频道 · \(store.groups.count) 个分组")
-                infoRow("1905 源", UserDefaults.standard.string(forKey: "net1905URL") ?? "192.168.6.4:1905")
+                infoRow("电信TV", "#1 订阅 · \(store.channels.count) 频道 · \(store.groups.count) 分组 · 使用中")
+                infoRow("1905 网络源", "#2 备源 · 同名台合并为备选线路 · 使用中")
+                cycleRow("refreshCfg", "刷新配置", refreshed ? "已刷新" : "") {
+                    refreshed = true
+                    Task { await store.load() }
+                }
     }
 
     @ViewBuilder var advancedSection: some View {
@@ -184,56 +186,3 @@ struct SettingsView: View {
     }
 }
 
-// 配置中心（只读展示 + 手动刷新，防误改订阅）
-struct ConfigView: View {
-    @ObservedObject var store: ChannelStore
-    @FocusState var focus: String?
-    @State var refreshed = false
-    var body: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            Text("配置中心").font(.system(size: 56, weight: .black)).foregroundStyle(.white)
-            Text("共 2 项配置").font(.title3).foregroundStyle(Color.white.opacity(0.65))
-            configCard(id: "telecom", name: "电信TV", detail: "#1 订阅配置 · \(store.channels.count) 个频道 · 共 \(store.groups.count) 个分组",
-                       addr: "192.168.6.2:8080/aptv.m3u", using: true)
-            configCard(id: "net1905", name: "1905 网络源", detail: "#2 备源 · 同名台合并为备选线路",
-                       addr: UserDefaults.standard.string(forKey: "net1905URL") ?? "http://192.168.6.4:1905/interface.m3u", using: true)
-            Button {
-                refreshed = true
-                Task { await store.load() }
-            } label: {
-                HStack(spacing: 14) {
-                    Image(systemName: "arrow.clockwise")
-                    Text(refreshed ? "已刷新" : "刷新配置").font(.title3.weight(.semibold))
-                    Spacer()
-                }
-                .foregroundStyle(focus == "refresh" ? .black : .white)
-                .padding(.horizontal, 28).frame(height: 84)
-                .background(focus == "refresh" ? Color.white.opacity(0.95) : Color.white.opacity(0.08))
-                .clipShape(RoundedRectangle(cornerRadius: 18))
-            }.buttonStyle(RowButtonStyle()).focused($focus, equals: "refresh")
-            Spacer()
-        }.padding(.horizontal, 60).padding(.top, 20)
-    }
-    @ViewBuilder func configCard(id: String, name: String, detail: String, addr: String, using: Bool) -> some View {
-        HStack(spacing: 20) {
-            Image(systemName: "tv.fill").font(.system(size: 44)).foregroundStyle(.white)
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 14) {
-                    Text(name).font(.title2.bold()).foregroundStyle(.white)
-                    if using {
-                        Text("使用中").font(.callout.bold()).foregroundStyle(.white)
-                            .padding(.horizontal, 14).padding(.vertical, 4)
-                            .background(Color.green.opacity(0.8)).clipShape(Capsule())
-                    }
-                }
-                Text(detail).font(.title3).foregroundStyle(Color.white.opacity(0.7))
-                Text(addr).font(.callout).foregroundStyle(Color.white.opacity(0.5)).lineLimit(1)
-            }
-            Spacer()
-            Image(systemName: "checkmark.circle.fill").font(.system(size: 44)).foregroundStyle(.green)
-        }
-        .padding(28)
-        .background(Color.white.opacity(0.08))
-        .clipShape(RoundedRectangle(cornerRadius: 20))
-    }
-}
