@@ -411,7 +411,7 @@ struct TopBarItemStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .foregroundStyle(Color(red: 0.16, green: 0.22, blue: 0.32))
-            .padding(.horizontal, 18).frame(height: 50)
+            .padding(.horizontal, 14).frame(height: 50)
             .background(selected ? Color(red: 0.62, green: 0.72, blue: 0.85).opacity(0.85) : Color.clear)
             .clipShape(Capsule())
             .overlay(Capsule().strokeBorder(focused ? Color.white : Color.clear, lineWidth: 3))
@@ -491,7 +491,7 @@ struct ContentView: View {
             } else {
                 VStack(spacing: 10) {
                     // 2.1.3 顶栏：单条胶囊（图标+两字分组）+ 右上时钟（仿 APTV 照片）
-                    HStack(alignment: .center, spacing: 24) {
+                    ZStack(alignment: .center) {
                         HStack(spacing: 2) {
                             topItem("最近播放", icon: "clock.arrow.circlepath", label: "最近播放") {
                                 homePage = "channels"; selectedGroup = "最近播放" }
@@ -511,7 +511,7 @@ struct ContentView: View {
                         .background(Color(red: 0.78, green: 0.85, blue: 0.93).opacity(0.9))
                         .clipShape(Capsule())
                         .shadow(color: .black.opacity(0.12), radius: 10, y: 4)
-                        Spacer(minLength: 0)
+                        HStack { Spacer(minLength: 0)
                         TimelineView(.periodic(from: .now, by: 1)) { ctx in
                             VStack(spacing: 0) {
                                 Text(ctx.date, format: .dateTime.hour(.twoDigits(amPM: .omitted)).minute().second())
@@ -526,7 +526,8 @@ struct ContentView: View {
                             .clipShape(RoundedRectangle(cornerRadius: 18))
                         }
                         .fixedSize()
-                    }.padding(.horizontal, 48).padding(.top, 14)
+                        }.allowsHitTesting(false)
+                    }.padding(.horizontal, 48).padding(.top, 28)
                     if homePage == "settings" {
                         SettingsView(store: store)
                     } else if homePage == "config" {
@@ -544,7 +545,7 @@ struct ContentView: View {
                     } else {
                     // 预览卡片墙（5 列等比例缩小，上下 3 整行+第 4 行露头，仿 APTV）
                     ScrollView {
-                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 26), count: 5), spacing: 20) {
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 32), count: 5), spacing: 20) {
                             ForEach(Array(currentChannels.enumerated()), id: \.element.id) { idx, ch in
                                 Button { didAutoOpen = true; playing = ch; lastChannel = ch.name; if recordProgress { library.recordRecent(ch.name) } } label: {
                                     VStack(alignment: .leading, spacing: 4) {
@@ -580,7 +581,7 @@ struct ContentView: View {
                                                             .clipShape(RoundedRectangle(cornerRadius: 8))
                                                             .frame(maxWidth: geo.size.width * 0.68, alignment: .leading)
                                                         Spacer(minLength: 0)
-                                                        Text(showGroupLabel ? shortGroup(ch.group) : "")
+                                                        Text(showGroupLabel ? ch.name : "")
                                                             .font(.callout.weight(.semibold))
                                                             .padding(.horizontal, 10).padding(.vertical, 3)
                                                             .background(.black.opacity(0.55)).foregroundStyle(.white)
@@ -595,23 +596,11 @@ struct ContentView: View {
                                                     ? Color(red: 0.25, green: 0.55, blue: 0.95) : Color.black,
                                                     lineWidth: focusedCard == ch.name ? 3 : 7))
                                                                                 }.frame(maxWidth: .infinity).aspectRatio(16/9, contentMode: .fit)
-                                        // 2.1.3 卡下：频道名完整 + 台标右对齐；次行当前节目名+时段；进度细条
-                                        HStack(alignment: .center, spacing: 10) {
-                                            Text(ch.name).font(.system(size: 25, weight: .semibold))
-                                                .foregroundStyle(Color(red: 0.13, green: 0.18, blue: 0.27))
-                                                .lineLimit(1).minimumScaleFactor(0.55)
+                                        // 2.1.3 确认稿：频道名在预览右下，节目名上移一行
+                                        HStack(spacing: 8) {
                                             if library.isFavorite(ch.name) {
-                                                Image(systemName: "star.fill").font(.system(size: 20)).foregroundStyle(.orange)
+                                                Image(systemName: "star.fill").font(.system(size: 18)).foregroundStyle(.orange)
                                             }
-                                            Spacer(minLength: 6)
-                                            if appLogo, let lg = ch.logo, let u = URL(string: lg) {
-                                                AsyncImage(url: u) { img in
-                                                    img.resizable().scaledToFit()
-                                                } placeholder: { Color.clear }
-                                                .frame(width: 72, height: 28)
-                                            }
-                                        }.padding(.horizontal, 4).frame(height: 32)
-                                        HStack(spacing: 10) {
                                             Text(store.currentProgram(for: ch)?.program ?? "暂无节目信息")
                                                 .font(.system(size: 21, weight: .regular))
                                                 .foregroundStyle(Color(red: 0.13, green: 0.18, blue: 0.27).opacity(0.68))
@@ -630,7 +619,7 @@ struct ContentView: View {
                                 }.buttonStyle(ChannelCardStyle(focused: focusedCard == ch.name))
                                 .focused($focusedCard, equals: ch.name)
                             }
-                        }.padding(.horizontal, 48).padding(.vertical, 12)
+                        }.padding(.horizontal, 64).padding(.vertical, 12)
                     }
 
                     }
