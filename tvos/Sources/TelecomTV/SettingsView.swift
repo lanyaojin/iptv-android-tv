@@ -13,7 +13,6 @@ struct SettingsView: View {
     @AppStorage("blackOnZap") var blackOnZap = false
     @AppStorage("autoNextChannel") var autoNextChannel = false
     @AppStorage("recordProgress") var recordProgress = true
-    @AppStorage("preferredQuality") var preferredQuality = "hd"
     @AppStorage("subtitleMode") var subtitleMode = "auto"
     @AppStorage("showPreview") var showPreview = true
     @AppStorage("showGroupLabel") var showGroupLabel = true
@@ -29,6 +28,7 @@ struct SettingsView: View {
     @State var cleared = false
     @State var refreshed = false
     @State var showColumnPicker = false
+    @State var pickerFocusTask: Task<Void, Never>?
 
     var version: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.1.4"
@@ -88,14 +88,29 @@ struct SettingsView: View {
             .padding(.top, 22).padding(.bottom, 2)
     }
 
+    func closeColumnPicker() {
+        pickerFocusTask?.cancel(); pickerFocusTask = nil
+        showColumnPicker = false
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { focus = "columns" }
+    }
     var body: some View {
-        settingsRoot
-
-        .overlay { if showColumnPicker { columnPicker } }
-        .animation(.easeOut(duration: 0.2), value: showColumnPicker)
-        .onChange(of: showColumnPicker) { _, open in
-            if open { DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { focus = "col:\(gridColumns)" } }
+        ZStack {
+            settingsRoot.disabled(showColumnPicker)
+            if showColumnPicker { columnPicker }
         }
+        .animation(.easeOut(duration: 0.2), value: showColumnPicker)
+        .onExitCommand { if showColumnPicker { closeColumnPicker() } }
+        .onChange(of: showColumnPicker) { _, open in
+            pickerFocusTask?.cancel(); pickerFocusTask = nil
+            if open {
+                let target = "col:\(min(6, max(3, gridColumns)))"
+                pickerFocusTask = Task {
+                    try? await Task.sleep(nanoseconds: 50_000_000)
+                    if !Task.isCancelled { focus = target }
+                }
+            }
+        }
+        .onDisappear { pickerFocusTask?.cancel(); pickerFocusTask = nil }
         .onAppear {
             let mb = Double(URLCache.shared.currentDiskUsage) / 1048576.0
             cacheText = String(format: "%.2f MB", mb)
@@ -112,7 +127,7 @@ struct SettingsView: View {
                 ForEach(3...6, id: \.self) { n in
                     columnButton(n)
                 }
-                Button { showColumnPicker = false } label: {
+                Button { closeColumnPicker() } label: {
                     Text("取消").font(.system(size: 28, weight: .medium))
                         .foregroundStyle(Color(red: 0.13, green: 0.18, blue: 0.27))
                         .frame(width: 420, height: 68)
@@ -161,7 +176,7 @@ struct SettingsView: View {
     }
     func columnButton(_ n: Int) -> some View {
                     Button {
-                        gridColumns = n; showColumnPicker = false
+                        gridColumns = n; closeColumnPicker()
                     } label: {
                         HStack {
                             Text("\(n) 列").font(.system(size: 28, weight: .semibold))
@@ -196,9 +211,6 @@ struct SettingsView: View {
                     let all = AspectMode.allCases
                     let i = all.firstIndex(where: { $0.rawValue == aspectModeRaw }) ?? 0
                     aspectModeRaw = all[(i + 1) % all.count].rawValue
-                }
-                cycleRow("quality", "首选清晰度", preferredQuality == "hd" ? "高清优先" : "标清优先") {
-                    preferredQuality = preferredQuality == "hd" ? "sd" : "hd"
                 }
                 cycleRow("subtitle", "字幕选择", subtitleMode == "auto" ? "自动" : "关闭") {
                     subtitleMode = subtitleMode == "auto" ? "off" : "auto"

@@ -58,10 +58,19 @@ final class CacheJanitor {
     }
 }
 
+enum SourceOrigin: Hashable { case telecom, network }
+enum SourceKind: Hashable { case gop, normal, direct }
 struct Source: Identifiable, Hashable {
     var id: String { url.absoluteString }
     let label: String
     let url: URL
+    var origin: SourceOrigin = .telecom
+    var quality: Int = 1  // 8K5/4K4/FHD3/HD2/普通1/SD0
+    var kind: SourceKind = .normal
+    var qualityText: String {
+        switch quality { case 5: return "8K"; case 4: return "4K"; case 2, 3: return "HD"; default: return "SD" }
+    }
+    var shortLabel: String { (origin == .telecom ? "电信-" : "网络-") + qualityText }
 }
 
 struct Channel: Identifiable, Hashable {
@@ -227,18 +236,23 @@ final class ChannelStore: ObservableObject {
         for i in chans.indices {
             for v in variants[ChannelGrouping.key(chans[i].name)] ?? [] {
                 for s in v.sources where !chans[i].sources.contains(where: { $0.url == s.url }) {
-                    chans[i].sources.append(Source(label: Self.qualityLabel(name: v.name, group: v.group), url: s.url))
+                    chans[i].sources.append(Source(label: Self.qualityLabel(name: v.name, group: v.group), url: s.url, origin: .telecom, quality: s.quality))
                 }
             }
             // 派生线路：GOP快切8086（上游8081转码，AAC+音量x3，画质音量与默认HD一致）/ 直连4022
-            if let first = chans[i].sources.first,
-               first.url.absoluteString.contains(":8081/") {
+            // GOP/直连继承最佳电信源清晰度：SD 派生不得排到电信 HD 前。
+            let telecom8081 = chans[i].sources.enumerated()
+                .filter { $0.element.origin == .telecom && $0.element.url.absoluteString.contains(":8081/") }
+                .sorted { (-$0.element.quality, $0.offset) < (-$1.element.quality, $1.offset) }
+            if let first = telecom8081.first?.element {
                 let gop = first.url.absoluteString.replacingOccurrences(of: ":8081/", with: ":8086/")
                 let direct = first.url.absoluteString.replacingOccurrences(of: ":8081/", with: ":4022/")
-                // v23 单播放器已证稳，GOP8086 回默认（关键帧缓存切台最快），
-                // 无首帧 2.5 秒自动降级 8081；8081 原默认降为备选保留。
-                if let u = URL(string: gop) { chans[i].sources.insert(Source(label: "GOP快切", url: u), at: 0) }
-                if let u = URL(string: direct) { chans[i].sources.append(Source(label: "直连原始", url: u)) }
+                if let u = URL(string: gop) {
+                    chans[i].sources.append(Source(label: "GOP快切", url: u, origin: .telecom, quality: first.quality, kind: .gop))
+                }
+                if let u = URL(string: direct) {
+                    chans[i].sources.append(Source(label: "直连原始", url: u, origin: .telecom, quality: first.quality, kind: .direct))
+                }
             }
         }
         // 2.0 1905 归一化合并替代硬编码补台：同名台成真备源（标签 1905），
@@ -250,34 +264,30 @@ final class ChannelStore: ObservableObject {
         for c in Self.parseChannels(n ?? "") {
             if let i = byKey[ChannelGrouping.key(c.name)] {
                 for s in c.sources where !chans[i].sources.contains(where: { $0.url == s.url }) {
-                    chans[i].sources.append(Source(label: "1905-" + Self.qualityLabel(name: c.name, group: c.group), url: s.url))
+                    chans[i].sources.append(Source(label: "1905-" + Self.qualityLabel(name: c.name, group: c.group), url: s.url, origin: .network, quality: s.quality))
                 }
             } else if ChannelGrouping.quality(c.name) >= 4 && c.name.uppercased().contains("CCTV") {  // 2.0.6 仅CCTV超高清补入央视，湖南/浙江/LoveNature等不再混入
                 byKey[ChannelGrouping.key(c.name)] = chans.count
                 chans.append(Channel(name: c.name, group: "央视", logo: c.logo,
-                                     sources: c.sources.map { Source(label: "1905-" + Self.qualityLabel(name: c.name, group: c.group), url: $0.url) },
+                                     sources: c.sources.map { Source(label: "1905-" + Self.qualityLabel(name: c.name, group: c.group), url: $0.url, origin: .network, quality: $0.quality) },
                                      playable: false))
             }
         }
         // 2.0.5 源优先级（用户原则，全频道）：机顶盒高清 > 机顶盒SD > 1905高清 > 一般源。
         // 稳定排序写死，不依赖各订阅合并顺序；GOP快切为机顶盒高清派生，仍默认。
+        // 既定优先级：电信高清 > 电信普通 > 网络高清 > 网络普通；
+        // 同清晰度内 GOP > 转码 > 直连，派生源继承原清晰度不越级。
         func rank(_ src: Source) -> Int {
-            // 既定优先级:电信高清>电信普通>网络高清>网络普通
-            switch src.label {
-            case "GOP快切": return 0
-            case "默认", "HD", "4K", "8K": return 1
-            case "HD·备": return 2
-            case "SD": return 3
-            case "直连原始": return 4
-            case "1905-8K", "1905-4K", "1905-HD": return 5
-            case "1905-SD", "1905": return 6
-            default: return 7
-            }
+            let origin = src.origin == .telecom ? 0 : 100
+            let kind = src.kind == .gop ? 0 : (src.kind == .normal ? 1 : 2)
+            return origin + (5 - src.quality) * 10 + kind
         }
         for i in chans.indices {
+            var seenURLs = Set<String>()
             chans[i].sources = chans[i].sources.enumerated()
                 .sorted { (rank($0.element), $0.offset) < (rank($1.element), $1.offset) }
                 .map(\.element)
+                .filter { seenURLs.insert($0.url.absoluteString).inserted }
         }
         channels = chans
         rebuildIndexes()
@@ -327,12 +337,19 @@ final class ChannelStore: ObservableObject {
         return String(decoding: d, as: UTF8.self)
     }
 
-    static func qualityLabel(name: String, group: String) -> String {
+    static func qualityScore(name: String, group: String) -> Int {
         let t = (name + " " + group).uppercased()
-        if t.contains("8K") { return "8K" }
-        if t.contains("4K") || t.contains("UHD") { return "4K" }
-        if t.contains("SD") || t.contains("标清") || t.contains("普通") { return "SD" }
-        return "HD"
+        if t.contains("8K") { return 5 }
+        if t.contains("4K") || t.contains("UHD") || t.contains("超高清") { return 4 }
+        if t.contains("FHD") { return 3 }
+        if t.contains("HD") || t.contains("高清") { return 2 }
+        if t.contains("SD") || t.contains("标清") || t.contains("普通") { return 0 }
+        return 1  // 无标记=普通，不冒充 HD
+    }
+    static func qualityLabel(name: String, group: String) -> String {
+        switch qualityScore(name: name, group: group) {
+        case 5: return "8K"; case 4: return "4K"; case 2, 3: return "HD"; default: return "SD"
+        }
     }
     static func parseChannels(_ text: String) -> [Channel] {
         var result: [Channel] = []
@@ -345,12 +362,13 @@ final class ChannelStore: ObservableObject {
                 playable = !["0", "false", "no"].contains((attr(line, "playable") ?? "1").lowercased())
                 name = line.split(separator: ",", maxSplits: 1).last.map(String.init) ?? ""
             } else if line.hasPrefix("http"), let url = URL(string: line), !name.isEmpty {
-                let label = group.isEmpty ? "默认" : group
+                let q = qualityScore(name: name, group: group)
+                let label = qualityLabel(name: name, group: group)
                 if let i = result.firstIndex(where: { $0.name == name && $0.group == group }) {
-                    result[i].sources.append(Source(label: label, url: url))
+                    result[i].sources.append(Source(label: label, url: url, quality: q))
                 } else {
                     result.append(Channel(name: name, group: group.isEmpty ? "其他" : group,
-                                          logo: logo, sources: [Source(label: "默认", url: url)], playable: playable))
+                                          logo: logo, sources: [Source(label: label, url: url, quality: q)], playable: playable))
                 }
                 name = ""
             }
@@ -492,47 +510,49 @@ struct ContentView: View {
             }
         }
         .animation(.easeOut(duration: 0.2), value: toastText)
-        .task { await store.load()
-            // 1.2.6 预览强制刷新：版本变化（刚装新版）立即通知系统重拉，
-            // 否则 10 分钟节流。旧版 30 分钟节流+固定图名，重启仍旧图。
-            let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
-            let lastVer = UserDefaults.standard.string(forKey: "topShelfVersion") ?? ""
-            let last = UserDefaults.standard.double(forKey: "topShelfRefresh")
-            if ver != lastVer || Date().timeIntervalSince1970 - last > 600 {
-                UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "topShelfRefresh")
-                UserDefaults.standard.set(ver, forKey: "topShelfVersion")
-                TVTopShelfContentProvider.topShelfContentDidChange()
-            }
-            openPending(); openLastChannel() }
-        .task { // 首页截图每分钟更新最新帧，播放中不刷省资源
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 60_000_000_000)
-                if playing == nil { snapBucket = Int(Date().timeIntervalSince1970 / 60) }
-            }
-        }
-        .onChange(of: store.channels.count) { _, n in
-            // 1.2.5 频道一到就进上次频道，不等节目单后台加载完
-            if n > 0 { openPending(); openLastChannel() }
-        }
-        .onOpenURL { url in
-            // Top Shelf 点击频道直达直播
-            pendingChannel = url.lastPathComponent.removingPercentEncoding ?? url.lastPathComponent
-            openPending()
-        }
-        .onPlayPauseCommand {
-            if playing == nil, let n = focusedCard {
-                library.toggleFavorite(n)
-                toastText = library.isFavorite(n) ? "★ 已收藏 \(n)" : "已取消收藏 \(n)"
-                let shown = toastText
-                Task { try? await Task.sleep(nanoseconds: 1_600_000_000)
-                       if toastText == shown { toastText = "" } }
-            }
-        }
+        .task { await initialLoad() }
+        .task { await snapshotClock() }
+        .onChange(of: store.channels.count) { _, n in if n > 0 { openPending(); openLastChannel() } }
+        .onOpenURL { handleOpenURL($0) }
+        .onPlayPauseCommand { toggleFocusedFavorite() }
         .fullScreenCover(item: $playing) { ch in
             PlayerView(store: store, channel: ch, onExit: { didAutoOpen = true; playing = nil },
                        onChannelChange: { lastChannel = $0.name; if recordProgress { library.recordRecent($0.name) } })
         }
     }
+    func initialLoad() async {
+        await store.load()
+        let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
+        let lastVer = UserDefaults.standard.string(forKey: "topShelfVersion") ?? ""
+        let last = UserDefaults.standard.double(forKey: "topShelfRefresh")
+        if ver != lastVer || Date().timeIntervalSince1970 - last > 600 {
+            UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "topShelfRefresh")
+            UserDefaults.standard.set(ver, forKey: "topShelfVersion")
+            TVTopShelfContentProvider.topShelfContentDidChange()
+        }
+        openPending(); openLastChannel()
+    }
+    func snapshotClock() async {
+        while !Task.isCancelled {
+            try? await Task.sleep(nanoseconds: 60_000_000_000)
+            if playing == nil { snapBucket = Int(Date().timeIntervalSince1970 / 60) }
+        }
+    }
+    func handleOpenURL(_ url: URL) {
+        pendingChannel = url.lastPathComponent.removingPercentEncoding ?? url.lastPathComponent
+        openPending()
+    }
+    func toggleFocusedFavorite() {
+        guard playing == nil, let n = focusedCard else { return }
+        library.toggleFavorite(n)
+        toastText = library.isFavorite(n) ? "★ 已收藏 \(n)" : "已取消收藏 \(n)"
+        let shown = toastText
+        Task {
+            try? await Task.sleep(nanoseconds: 1_600_000_000)
+            if toastText == shown { toastText = "" }
+        }
+    }
+
     // CI type-check 拆分:顶栏/卡片各自子视图,布局/焦点不变
     var topBar: some View {
                     ZStack(alignment: .center) {

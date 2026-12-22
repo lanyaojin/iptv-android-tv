@@ -399,7 +399,6 @@ struct PlayerView: View {
     @AppStorage("blackOnZap") var blackOnZap = false
     @AppStorage("showResolution") var showResolution = true
     @AppStorage("showSourceAddress") var showSourceAddress = false
-    @AppStorage("preferredQuality") var preferredQuality = "hd"
     @AppStorage("autoNextChannel") var autoNextChannel = false
     @AppStorage("subtitleMode") var subtitleMode = "auto"
     var aspectMode: AspectMode { AspectMode(rawValue: aspectModeRaw) ?? .original }
@@ -454,99 +453,104 @@ struct PlayerView: View {
 
             playerOverlays
         }
-        .onMoveCommand { dir in
-            guard panel == .none else { return }
-            if replayItem != nil {
-                switch dir {
-                case .left: seek(-30)
-                case .right: seek(30)
-                case .up: stepReplay(-1)
-                case .down: stepReplay(1)
-                @unknown default: break
-                }
-            } else {
-                switch dir {
-                case .up: switchChannel(-1)
-                case .down: switchChannel(1)
-                case .left:
-                    guideGroup = channel.group; guideChannel = channel; panel = .guide
-                    // 焦点恢复（借鉴 Nuvio）：打开面板焦点落当前频道
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { focus = "ch:\(channel.name)" }
-                case .right: withAnimation(.easeOut(duration: 0.22)) { panel = .sources }
-                @unknown default: break
-                }
-            }
-        }
-        .onPlayPauseCommand {
-            vlcHolder.view.togglePause(); paused.toggle(); flashOSD()
-        }
-        .onExitCommand {
-            if panel != .none { withAnimation(.spring(response: 0.32, dampingFraction: 0.88)) { panel = .none }; focus = "player" }
-            else if replayItem != nil { replayItem = nil; paused = false; flashOSD() }
-            else { onExit() }
-        }
-        .onChange(of: focus) { _, f in
-            // 节目单焦点联动：聚焦分组/频道即刷新右栏
-            guard panel == .guide, let f else { return }
-            if f.hasPrefix("grp:") {
-                let g = String(f.dropFirst(4))
-                if guideGroup != g {
-                    guideGroup = g
-                    guideChannel = store.groups.first(where: { $0.0 == g })?.1.first
-                }
-            } else if f.hasPrefix("ch:") {
-                let n = String(f.dropFirst(3))
-                if guideChannel?.name != n {
-                    guideChannel = store.channels.first(where: { $0.name == n })
-                }
-            }
-        }
-        .task {
-            var n = 0
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 500_000_000)
-                n += 1
-                if vlcHolder.view.hasFirstFrame && connecting { connecting = false }
-                if connecting { connectingTick += 1 }  // 驱动 1.25s 门槛到时上屏
-                if n % 4 == 0, (panel == .none && showOSD) || panel == .info { updateStats() }
-            }
-        }
-        .onAppear {
-            vlcHolder.view.enhanceQuality = enhanceQuality
-            vlcHolder.view.enhanceFrame = enhanceFrame
-            vlcHolder.view.aspectMode = aspectMode
-            vlcHolder.view.applyAspectMode()
-            vlcHolder.view.onFirstFrame = { url in
-                DispatchQueue.main.async { guard url == currentURL else { return }; connecting = false; stallCount = 0; sameSourceRetried = false; bufferingStreak = 0;
-lastFrameURL = channel.snapshotURL(bucket: Int(Date().timeIntervalSince1970 / 60)); if showZap { flashZap() } }
-            }
-            vlcHolder.view.onStalled = { url in
-                DispatchQueue.main.async { guard url == currentURL else { return }; handleStall() }
-            }
-            if preferredQuality == "sd", replayItem == nil,
-               let i = channel.sources.firstIndex(where: { $0.label == "SD" }) { sourceIndex = i }
-            if vlcHolder.view.hasFirstFrame { connecting = false }
-            focus = "player"; flashOSD(); preloadNeighbors()
-        }
-        .onDisappear {
-            stallRetryTask?.cancel(); stallRetryTask = nil
-            seekHintTask?.cancel(); seekHintTask = nil
-            osdHideTask?.cancel(); osdHideTask = nil
-        }
+        .onMoveCommand { handleMove($0) }
+        .onPlayPauseCommand { vlcHolder.view.togglePause(); paused.toggle(); flashOSD() }
+        .onExitCommand { handleExit() }
+        .onChange(of: focus) { _, f in handleGuideFocus(f) }
+        .task { await playerClock() }
+        .onAppear { playerAppeared() }
+        .onDisappear { playerDisappeared() }
         .onChange(of: sourceIndex) { _, _ in sameSourceRetried = false }
-        .onChange(of: channel.id) { _, _ in
-            stallRetryTask?.cancel(); stallRetryTask = nil
-            preloadNeighbors(); onChannelChange(channel)
-        }
-        .onChange(of: scenePhase) { _, phase in
-            // Apple TV 睡眠唤醒/回前台：直播流已过期、播放器多已被系统停掉，
-            // 强制重载当前频道直播（回看则重载回看），不再停在黑屏。
-            if phase == .active && !vlcHolder.view.hasFirstFrame {
-                // 自动恢复开（争议项保留），但仅异常/无首帧时重载，正常播放不打断
-                paused = false; stallRetryTask?.cancel()
-                connecting = true
-                vlcHolder.view.forceReplay(currentURL)
+        .onChange(of: channel.id) { _, _ in channelChanged() }
+        .onChange(of: scenePhase) { _, phase in sceneChanged(phase) }
+    }
+
+    func handleMove(_ dir: MoveCommandDirection) {
+        guard panel == .none else { return }
+        if replayItem != nil {
+            switch dir {
+            case .left: seek(-30)
+            case .right: seek(30)
+            case .up: stepReplay(-1)
+            case .down: stepReplay(1)
+            @unknown default: break
             }
+        } else {
+            switch dir {
+            case .up: switchChannel(-1)
+            case .down: switchChannel(1)
+            case .left:
+                guideGroup = channel.group; guideChannel = channel; panel = .guide
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { focus = "ch:\(channel.name)" }
+            case .right: openSourcesPanel()
+            @unknown default: break
+            }
+        }
+    }
+    func handleExit() {
+        if panel != .none {
+            withAnimation(.spring(response: 0.32, dampingFraction: 0.88)) { panel = .none }
+            focus = "player"
+        } else if replayItem != nil {
+            replayItem = nil; sourceIndex = 0; paused = false; resetPlaybackState(); flashOSD()
+        } else { onExit() }
+    }
+    func handleGuideFocus(_ f: String?) {
+        guard panel == .guide, let f else { return }
+        if f.hasPrefix("grp:") {
+            let g = String(f.dropFirst(4))
+            if guideGroup != g {
+                guideGroup = g
+                guideChannel = store.groups.first(where: { $0.0 == g })?.1.first
+            }
+        } else if f.hasPrefix("ch:") {
+            let n = String(f.dropFirst(3))
+            if guideChannel?.name != n { guideChannel = store.channels.first(where: { $0.name == n }) }
+        }
+    }
+    func playerClock() async {
+        var n = 0
+        while !Task.isCancelled {
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            n += 1
+            if vlcHolder.view.hasFirstFrame && connecting { connecting = false }
+            if connecting { connectingTick += 1 }
+            if n % 4 == 0, (panel == .none && showOSD) || panel == .info { updateStats() }
+        }
+    }
+    func playerAppeared() {
+        vlcHolder.view.enhanceQuality = enhanceQuality
+        vlcHolder.view.enhanceFrame = enhanceFrame
+        vlcHolder.view.aspectMode = aspectMode
+        vlcHolder.view.applyAspectMode()
+        vlcHolder.view.onFirstFrame = { url in
+            DispatchQueue.main.async {
+                guard url == currentURL else { return }
+                connecting = false; stallCount = 0; sameSourceRetried = false; bufferingStreak = 0
+                lastFrameURL = channel.snapshotURL(bucket: Int(Date().timeIntervalSince1970 / 60))
+                if showZap { flashZap() }
+            }
+        }
+        vlcHolder.view.onStalled = { url in
+            DispatchQueue.main.async { guard url == currentURL else { return }; handleStall() }
+        }
+        sourceIndex = 0
+        if vlcHolder.view.hasFirstFrame { connecting = false }
+        focus = "player"; flashOSD(); preloadNeighbors()
+    }
+    func playerDisappeared() {
+        stallRetryTask?.cancel(); stallRetryTask = nil
+        seekHintTask?.cancel(); seekHintTask = nil
+        osdHideTask?.cancel(); osdHideTask = nil
+    }
+    func channelChanged() {
+        stallRetryTask?.cancel(); stallRetryTask = nil
+        preloadNeighbors(); onChannelChange(channel)
+    }
+    func sceneChanged(_ phase: ScenePhase) {
+        if phase == .active && !vlcHolder.view.hasFirstFrame {
+            paused = false; resetPlaybackState()
+            vlcHolder.view.forceReplay(currentURL)
         }
     }
 
@@ -576,13 +580,13 @@ lastFrameURL = channel.snapshotURL(bucket: Int(Date().timeIntervalSince1970 / 60
     func handleStall() {
         stallCount += 1
         // v15 hotfix: 重试上限 4 次（争议项定版），超限停重试防状态机紧循环闪退
-        if stallCount > max(4, channel.sources.count + 2) {
+        if stallCount > (replayItem == nil ? max(6, channel.sources.count * 2 + 2) : 5) {
             if autoNextChannel && replayItem == nil { switchChannel(1); return }
             connecting = false; flashOSD()
             stats = "线路无响应，已停止自动重试"
             return
         }
-        connecting = !vlcHolder.view.hasFirstFrame  // 旧画面还在时不弹连接卡遮黑
+        connecting = true; connectingSince = Date()  // 重播会移除旧 drawable，必须旧帧垫底防黑屏
         // 2.0 同源先重试一次（借鉴 Nuvio）：组播瞬时抖动常见，
         // 直接降级浪费 GOP 快切；重试仍败再走降级/备源。退避保留防打爆 PVE。
         // 2.1.0 S3：8086 无首帧直接降级 8081（下方分支），不再先同源重试，
@@ -590,10 +594,10 @@ lastFrameURL = channel.snapshotURL(bucket: Int(Date().timeIntervalSince1970 / 60
         // 2.1.4:8081转码对无音频/长GOP地方台502,直连4022字节即达,跳过同源重试直达直连。
         // 举一反三守优先级(电信高清>电信普通>网络高清>网络普通):仅当无电信HD/SD变体
         // (黟县类单电信源)才直跳直连;有变体时按已排序sources依次降级,不跳过电信HD/SD。
-        let hasTelecomVariant = channel.sources.filter { !$0.label.hasPrefix("1905") && $0.label != "GOP快切" && $0.label != "直连原始" }.count > 1
+        let hasTelecomVariant = channel.sources.filter { $0.origin == .telecom && $0.kind == .normal }.count > 1
         if replayItem == nil, !hasTelecomVariant, currentURL.absoluteString.contains(":8081/"),
            let i = channel.sources.firstIndex(where: { $0.url.absoluteString.contains(":4022/") }) {
-            sourceIndex = i; return
+            sameSourceRetried = false; sourceIndex = i; return
         }
         if replayItem == nil && !sameSourceRetried && !currentURL.absoluteString.contains(":8086/") {
             sameSourceRetried = true
@@ -606,11 +610,11 @@ lastFrameURL = channel.snapshotURL(bucket: Int(Date().timeIntervalSince1970 / 60
         }
         if currentURL.absoluteString.contains(":8086/"), !hasTelecomVariant,
            let i = channel.sources.firstIndex(where: { $0.url.absoluteString.contains(":4022/") }) {
-            sourceIndex = i    // 2.1.4 单电信源GOP无首帧直达直连4022,跳过8081转码(黟县实测502);有HD/SD变体走下方依次降级守优先级
+            sameSourceRetried = false; sourceIndex = i
         } else if sourceIndex + 1 < channel.sources.count {
-            sourceIndex += 1   // currentURL 变化触发 updateUIView 播备源
+            sameSourceRetried = false; sourceIndex += 1
         } else {
-            sourceIndex = 0
+            sameSourceRetried = false; sourceIndex = 0
             scheduleRetry(currentURL)
         }
     }
@@ -647,9 +651,20 @@ lastFrameURL = channel.snapshotURL(bucket: Int(Date().timeIntervalSince1970 / 60
         let newStats = state + (size.width > 0 ? " · \(Int(size.width))×\(Int(size.height))" : "")
         if stats != newStats { stats = newStats }
     }
+    func resetPlaybackState() {
+        stallRetryTask?.cancel(); stallRetryTask = nil
+        stallCount = 0; sameSourceRetried = false; bufferingStreak = 0
+        connecting = true; connectingSince = Date()
+    }
+    func openSourcesPanel() {
+        withAnimation(.easeOut(duration: 0.22)) { panel = .sources }
+        let i = min(sourceIndex, max(channel.sources.count - 1, 0))
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { focus = "src:\(i)" }
+    }
     func playLive(_ ch: Channel) {
         channel = ch; sourceIndex = 0; replayItem = nil; paused = false
-        panel = .none; focus = "player"; flashOSD(); connecting = true
+        resetPlaybackState()
+        panel = .none; focus = "player"; flashOSD()
     }
 
     // CI type-check 拆分:body/OSD 子视图,行为不变
@@ -761,8 +776,10 @@ lastFrameURL = channel.snapshotURL(bucket: Int(Date().timeIntervalSince1970 / 60
         VStack {
             HStack {
                 Spacer()
-                Text(Date.now, format: .dateTime.hour().minute())
-                    .font(.title3.weight(.semibold).monospacedDigit())
+                TimelineView(.periodic(from: .now, by: 1)) { ctx in
+                    Text(ctx.date, format: .dateTime.hour().minute())
+                        .font(.title3.weight(.semibold).monospacedDigit())
+                }
                     .foregroundStyle(TVTheme.primary).padding(14)
                     .background(.ultraThinMaterial.opacity(0.45))
                     .background(.black.opacity(0.38))
@@ -888,7 +905,7 @@ lastFrameURL = channel.snapshotURL(bucket: Int(Date().timeIntervalSince1970 / 60
                 HStack {
                     Text("\(guideCh.name) 节目单").font(.title3.bold()).foregroundStyle(TVTheme.primary).padding(.horizontal,16).padding(.vertical,6).background(Color.black.opacity(0.5)).clipShape(Capsule())
                     Spacer()
-                    Button("换源") { channel = guideCh; withAnimation(.easeOut(duration: 0.22)) { panel = .sources } }.buttonStyle(RowButtonStyle())
+                    Button("换源") { channel = guideCh; sourceIndex = 0; replayItem = nil; paused = false; resetPlaybackState(); openSourcesPanel() }.buttonStyle(RowButtonStyle())
                 }
                 Button { playLive(guideCh) } label: {
                     HStack(spacing: 14) {
@@ -916,8 +933,8 @@ lastFrameURL = channel.snapshotURL(bucket: Int(Date().timeIntervalSince1970 / 60
                                 Button {
                                     if item.isLive { playLive(guideCh) }
                                     else if item.isPast {
-                                        channel = guideCh; replayItem = item; paused = false
-                                        panel = .none; focus = "player"
+                                        channel = guideCh; sourceIndex = 0; replayItem = item; paused = false
+                                        resetPlaybackState(); panel = .none; focus = "player"; flashOSD()
                                     }
                                 } label: {
                                     HStack(spacing: 14) {
@@ -975,13 +992,7 @@ lastFrameURL = channel.snapshotURL(bucket: Int(Date().timeIntervalSince1970 / 60
 
     // 2.0.6 换源版2：小字体横向胶囊，右键从右上角丝滑弹出，只显主要信息
     // 2.1.4 线路标清来源-清晰度:电信-HD/SD/4K、网络-HD/SD/8K,无#号
-    func sourceShortLabel(_ src: Source) -> String {
-        if src.label.hasPrefix("1905-") { return "网络-" + String(src.label.dropFirst(5)) }
-        if src.label == "1905" { return "网络-HD" }
-        if src.label == "直连原始" { return "电信-SD" }
-        if ["HD","SD","4K","8K"].contains(src.label) { return "电信-" + src.label }
-        return "电信-HD"
-    }
+    func sourceShortLabel(_ src: Source) -> String { src.shortLabel }
     // 2.1.4 信息长条全宽70%透:台标+频道名+当前节目+分辨率+即将播放,无快切;右上当前时间
     // CI type-check 超时拆分:子视图独立推断,布局/文案不变
     var infoCard: some View {
@@ -996,10 +1007,12 @@ lastFrameURL = channel.snapshotURL(bucket: Int(Date().timeIntervalSince1970 / 60
     var infoClockRow: some View {
         HStack {
             Spacer()
-            Text(Date.now, format: .dateTime.hour().minute())
-                .font(.title3.weight(.semibold).monospacedDigit()).foregroundStyle(.white)
-                .padding(.horizontal, 20).padding(.vertical, 10)
-                .background(Color.black.opacity(0.45)).clipShape(Capsule())
+            TimelineView(.periodic(from: .now, by: 1)) { ctx in
+                Text(ctx.date, format: .dateTime.hour().minute())
+                    .font(.title3.weight(.semibold).monospacedDigit()).foregroundStyle(.white)
+                    .padding(.horizontal, 20).padding(.vertical, 10)
+                    .background(Color.black.opacity(0.45)).clipShape(Capsule())
+            }
         }.padding(.horizontal, 48).padding(.top, 36)
     }
     var infoBottomBar: some View {
@@ -1010,7 +1023,7 @@ lastFrameURL = channel.snapshotURL(bucket: Int(Date().timeIntervalSince1970 / 60
         }
         .padding(.horizontal, 64).padding(.vertical, 26)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.black.opacity(0.70))
+        .background(Color.black.opacity(0.30))  // 70% 透明
     }
     var infoProgramColumn: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -1075,13 +1088,18 @@ lastFrameURL = channel.snapshotURL(bucket: Int(Date().timeIntervalSince1970 / 60
             .font(.callout).foregroundStyle(.white.opacity(0.7)).lineLimit(1)
     }
     var sourceList: some View {
-        ForEach(Array(channel.sources.enumerated()), id: \.offset) { i, src in
-            sourceButton(i, src)
-        }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                ForEach(Array(channel.sources.enumerated()), id: \.offset) { i, src in
+                    sourceButton(i, src)
+                }
+            }
+        }.frame(maxHeight: 430).focusSection()
     }
     func sourceButton(_ i: Int, _ src: Source) -> some View {
         Button {
-            sourceIndex = i; replayItem = nil
+            sourceIndex = i; replayItem = nil; paused = false
+            resetPlaybackState()
             withAnimation(.easeOut(duration: 0.2)) { panel = .none }
             focus = "player"; flashOSD()
         } label: {
@@ -1122,7 +1140,10 @@ lastFrameURL = channel.snapshotURL(bucket: Int(Date().timeIntervalSince1970 / 60
             .foregroundStyle(aspectMode == mode ? Color.black : rowFG("asp:\(mode.rawValue)"))
             .lineLimit(1).minimumScaleFactor(0.7)
             .frame(maxWidth: .infinity).frame(height: 50)
-            .background(aspectMode == mode ? Color.white.opacity(0.94) : rowGlass("asp:\(mode.rawValue)"))
+            .background {
+                if aspectMode == mode { Color.white.opacity(0.94) }
+                else { rowGlass("asp:\(mode.rawValue)") }
+            }
             .clipShape(Capsule())
     }
 
@@ -1131,6 +1152,7 @@ lastFrameURL = channel.snapshotURL(bucket: Int(Date().timeIntervalSince1970 / 60
             binding.wrappedValue.toggle()
             vlcHolder.view.enhanceQuality = enhanceQuality
             vlcHolder.view.enhanceFrame = enhanceFrame
+            resetPlaybackState()
             vlcHolder.view.forceReplay(currentURL)
         } label: {
             HStack(spacing: 14) {
@@ -1232,8 +1254,7 @@ lastFrameURL = channel.snapshotURL(bucket: Int(Date().timeIntervalSince1970 / 60
         guard let i = all.firstIndex(where: { $0.name == channel.name }), !all.isEmpty else { return }
         channel = all[(i + delta + all.count) % all.count]
         sourceIndex = 0; replayItem = nil; paused = false; osdPinned = false
-        stallCount = 0; sameSourceRetried = false; connecting = true
-        connectingSince = Date(); bufferingStreak = 0
+        resetPlaybackState()
         flashZap()  // 按键瞬间反馈目标台，不等首帧/OSD
     }
 }
