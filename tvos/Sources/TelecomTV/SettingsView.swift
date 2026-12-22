@@ -113,43 +113,7 @@ struct SettingsView: View {
             }
         }
 
-        .overlay {
-            if showColumnPicker {
-                ZStack {
-                    Color.black.opacity(0.45).ignoresSafeArea()
-                    VStack(spacing: 16) {
-                        Text("首屏列数").font(.system(size: 34, weight: .bold))
-                            .foregroundStyle(Color(red: 0.13, green: 0.18, blue: 0.27))
-                        ForEach(3...6, id: \.self) { n in
-                            Button {
-                                gridColumns = n; showColumnPicker = false
-                            } label: {
-                                HStack {
-                                    Text("\(n) 列").font(.system(size: 28, weight: .semibold))
-                                    Spacer()
-                                    if gridColumns == n { Image(systemName: "checkmark") }
-                                }
-                                .foregroundStyle(Color(red: 0.13, green: 0.18, blue: 0.27))
-                                .padding(.horizontal, 30).frame(width: 420, height: 68)
-                                .background(focus == "col:\(n)" || gridColumns == n ? Color.white : Color.white.opacity(0.55))
-                                .clipShape(Capsule())
-                            }.buttonStyle(RowButtonStyle()).focused($focus, equals: "col:\(n)")
-                        }
-                        Button { showColumnPicker = false } label: {
-                            Text("取消").font(.system(size: 28, weight: .medium))
-                                .foregroundStyle(Color(red: 0.13, green: 0.18, blue: 0.27))
-                                .frame(width: 420, height: 68)
-                                .background(Color.white.opacity(0.55)).clipShape(Capsule())
-                        }.buttonStyle(RowButtonStyle()).focused($focus, equals: "col:cancel")
-                    }
-                    .padding(36)
-                    .background(Color(red: 0.86, green: 0.91, blue: 0.98))
-                    .clipShape(RoundedRectangle(cornerRadius: 32))
-                    .shadow(color: .black.opacity(0.35), radius: 30, y: 12)
-                }
-                .transition(.opacity)
-            }
-        }
+        .overlay { if showColumnPicker { columnPicker } }
         .animation(.easeOut(duration: 0.2), value: showColumnPicker)
         .onChange(of: showColumnPicker) { _, open in
             if open { DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { focus = "col:\(gridColumns)" } }
@@ -158,6 +122,43 @@ struct SettingsView: View {
             let mb = Double(URLCache.shared.currentDiskUsage) / 1048576.0
             cacheText = String(format: "%.2f MB", mb)
         }
+    }
+
+
+    @ViewBuilder var columnPicker: some View {
+        ZStack {
+            Color.black.opacity(0.45).ignoresSafeArea()
+            VStack(spacing: 16) {
+                Text("首屏列数").font(.system(size: 34, weight: .bold))
+                    .foregroundStyle(Color(red: 0.13, green: 0.18, blue: 0.27))
+                ForEach(3...6, id: \.self) { n in
+                    Button {
+                        gridColumns = n; showColumnPicker = false
+                    } label: {
+                        HStack {
+                            Text("\(n) 列").font(.system(size: 28, weight: .semibold))
+                            Spacer()
+                            if gridColumns == n { Image(systemName: "checkmark") }
+                        }
+                        .foregroundStyle(Color(red: 0.13, green: 0.18, blue: 0.27))
+                        .padding(.horizontal, 30).frame(width: 420, height: 68)
+                        .background(focus == "col:\(n)" || gridColumns == n ? Color.white : Color.white.opacity(0.55))
+                        .clipShape(Capsule())
+                    }.buttonStyle(RowButtonStyle()).focused($focus, equals: "col:\(n)")
+                }
+                Button { showColumnPicker = false } label: {
+                    Text("取消").font(.system(size: 28, weight: .medium))
+                        .foregroundStyle(Color(red: 0.13, green: 0.18, blue: 0.27))
+                        .frame(width: 420, height: 68)
+                        .background(Color.white.opacity(0.55)).clipShape(Capsule())
+                }.buttonStyle(RowButtonStyle()).focused($focus, equals: "col:cancel")
+            }
+            .padding(36)
+            .background(Color(red: 0.86, green: 0.91, blue: 0.98))
+            .clipShape(RoundedRectangle(cornerRadius: 32))
+            .shadow(color: .black.opacity(0.35), radius: 30, y: 12)
+        }
+        .transition(.opacity)
     }
 
     @ViewBuilder var generalSection: some View {
