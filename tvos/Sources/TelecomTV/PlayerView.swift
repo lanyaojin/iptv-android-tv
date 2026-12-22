@@ -446,19 +446,23 @@ struct PlayerView: View {
             // 2.0 zap 横幅（移植 Nuvio PlayerLiveZapBanner）：换台按键瞬间弹
             // 目标台，停留 3.5s 淡出；底部 OSD 保留给 select 唤出。
             if panel == .none && showInfoCard && (showOSD || connecting) { infoCard }
-            if panel == .none && showOSD && enhanceQuality {
-                VStack { Spacer(); HStack { Spacer()
-                    Text("画面增强").font(.callout.bold()).foregroundStyle(.white)
-                        .padding(.horizontal, 18).padding(.vertical, 8)
-                        .background(.black.opacity(0.55)).clipShape(Capsule())
-                } }.padding(40)
-            }
-            if connecting && panel == .none {
-                HStack {
-                    Text("‹").font(.system(size: 72, weight: .light)).foregroundStyle(.white.opacity(0.6))
-                    Spacer()
-                    Text("›").font(.system(size: 72, weight: .light)).foregroundStyle(.white.opacity(0.6))
-                }.padding(.horizontal, 28)
+            if panel == .none && (connecting || (showOSD && enhanceQuality)) {
+                ZStack {
+                    if connecting {
+                        HStack {
+                            Text("‹").font(.system(size: 72, weight: .light)).foregroundStyle(.white.opacity(0.6))
+                            Spacer()
+                            Text("›").font(.system(size: 72, weight: .light)).foregroundStyle(.white.opacity(0.6))
+                        }.padding(.horizontal, 28)
+                    }
+                    if showOSD && enhanceQuality {
+                        VStack { Spacer(); HStack { Spacer()
+                            Text("画面增强").font(.callout.bold()).foregroundStyle(.white)
+                                .padding(.horizontal, 18).padding(.vertical, 8)
+                                .background(.black.opacity(0.55)).clipShape(Capsule())
+                        } }.padding(40)
+                    }
+                }
             }
             // 首帧未到：连接提示而非纯黑屏。2.0 缓冲提示 1.25s 门槛
             // （借鉴 Nuvio 分级延迟上屏），短暂抖动不弹提示打扰观看。
