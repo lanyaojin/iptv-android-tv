@@ -954,106 +954,147 @@ lastFrameURL = channel.snapshotURL(bucket: Int(Date().timeIntervalSince1970 / 60
         return "电信-HD"
     }
     // 2.1.4 信息长条全宽70%透:台标+频道名+当前节目+分辨率+即将播放,无快切;右上当前时间
+    // CI type-check 超时拆分:子视图独立推断,布局/文案不变
     var infoCard: some View {
         VStack(spacing: 0) {
-            HStack {
-                Spacer()
-                Text(Date.now, format: .dateTime.hour().minute())
-                    .font(.title3.weight(.semibold).monospacedDigit()).foregroundStyle(.white)
-                    .padding(.horizontal, 20).padding(.vertical, 10)
-                    .background(Color.black.opacity(0.45)).clipShape(Capsule())
-            }.padding(.horizontal, 48).padding(.top, 36)
+            infoClockRow
             Spacer()
-            HStack(spacing: 24) {
-                LogoView(logo: channel.logo, name: channel.name, w: 128, h: 72)
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 18) {
-                        Text(channel.name).font(.title.bold()).foregroundStyle(.white).lineLimit(1)
-                        if showResolution && !stats.isEmpty {
-                            Text(stats).font(.callout.weight(.medium)).foregroundStyle(.white.opacity(0.8)).lineLimit(1)
-                        }
-                    }
-                    if let r = replayItem {
-                        Text("回看  \(r.program)").font(.title3.weight(.semibold)).foregroundStyle(.white).lineLimit(1)
-                    } else {
-                        if let cur = store.currentProgram(for: channel) {
-                            Text("正在播放  \(cur.program)").font(.title3.weight(.semibold)).foregroundStyle(.white).lineLimit(1)
-                            if let prog = cur.progress { ProgressBar(value: prog, height: 4) }
-                        }
-                        if let nxt = store.nextProgram(for: channel) {
-                            Text("即将播放  \(nxt.program)  \(ReplayItem.fmt2.string(from: nxt.start ?? Date()))")
-                                .font(.callout).foregroundStyle(.white.opacity(0.75)).lineLimit(1)
-                        }
-                    }
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 64).padding(.vertical, 26)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.black.opacity(0.70))
+            infoBottomBar
         }
         .ignoresSafeArea()
         .transition(.opacity)
     }
+    var infoClockRow: some View {
+        HStack {
+            Spacer()
+            Text(Date.now, format: .dateTime.hour().minute())
+                .font(.title3.weight(.semibold).monospacedDigit()).foregroundStyle(.white)
+                .padding(.horizontal, 20).padding(.vertical, 10)
+                .background(Color.black.opacity(0.45)).clipShape(Capsule())
+        }.padding(.horizontal, 48).padding(.top, 36)
+    }
+    var infoBottomBar: some View {
+        HStack(spacing: 24) {
+            LogoView(logo: channel.logo, name: channel.name, w: 128, h: 72)
+            infoProgramColumn
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 64).padding(.vertical, 26)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.black.opacity(0.70))
+    }
+    var infoProgramColumn: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            infoTitleRow
+            infoProgramRows
+        }
+    }
+    var infoTitleRow: some View {
+        HStack(spacing: 18) {
+            Text(channel.name).font(.title.bold()).foregroundStyle(.white).lineLimit(1)
+            if showResolution && !stats.isEmpty {
+                Text(stats).font(.callout.weight(.medium)).foregroundStyle(.white.opacity(0.8)).lineLimit(1)
+            }
+        }
+    }
+    @ViewBuilder var infoProgramRows: some View {
+        if let r = replayItem {
+            Text("回看  \(r.program)").font(.title3.weight(.semibold)).foregroundStyle(.white).lineLimit(1)
+        } else {
+            if let cur = store.currentProgram(for: channel) {
+                Text("正在播放  \(cur.program)").font(.title3.weight(.semibold)).foregroundStyle(.white).lineLimit(1)
+                if let prog = cur.progress { ProgressBar(value: prog, height: 4) }
+            }
+            if let nxt = store.nextProgram(for: channel) {
+                Text("即将播放  \(nxt.program)  \(ReplayItem.fmt2.string(from: nxt.start ?? Date()))")
+                    .font(.callout).foregroundStyle(.white.opacity(0.75)).lineLimit(1)
+            }
+        }
+    }
 
     // 2.1.4 右键小面板（仿 APTV 右侧玻璃面板）：线路卡竖排+关键信息+画面比例/增强
+    // CI PlayerView:1001 VStack type-check 超时拆分:header/线路/比例各自子视图,行为不变
     var sourcePanel: some View {
         VStack {
             HStack(spacing: 0) {
                 Spacer()
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("备选线路").font(.title3.bold()).foregroundStyle(.white)
-                    Text("\(channel.name) · \(stats.isEmpty ? "连接中" : stats)")
-                        .font(.callout).foregroundStyle(.white.opacity(0.7)).lineLimit(1)
-                    ForEach(Array(channel.sources.enumerated()), id: \.offset) { i, src in
-                        Button {
-                            sourceIndex = i; replayItem = nil
-                            withAnimation(.easeOut(duration: 0.2)) { panel = .none }
-                            focus = "player"; flashOSD()
-                        } label: {
-                            HStack(spacing: 12) {
-                                Text(sourceShortLabel(src))
-                                    .font(.title3.weight(.semibold)).foregroundStyle(rowFG("src:\(i)")).lineLimit(1)
-                                Spacer()
-                                if i == sourceIndex && replayItem == nil {
-                                    Image(systemName: "checkmark.circle.fill").foregroundStyle(TVTheme.accentBright)
-                                }
-                            }
-                            .padding(.horizontal, 20).frame(height: 64)
-                            .background(rowGlass("src:\(i)"))
-                            .clipShape(RoundedRectangle(cornerRadius: 14))
-                        }.buttonStyle(RowButtonStyle()).focused($focus, equals: "src:\(i)")
-                    }
-                    Divider()
-                    HStack(spacing: 8) {
-                        ForEach(AspectMode.allCases, id: \.rawValue) { mode in
-                            Button {
-                                aspectModeRaw = mode.rawValue
-                                vlcHolder.view.aspectMode = mode
-                                vlcHolder.view.applyAspectMode()
-                            } label: {
-                                Text(mode.label).font(.callout.weight(.semibold))
-                                    .foregroundStyle(aspectMode == mode ? Color.black : rowFG("asp:\(mode.rawValue)"))
-                                    .lineLimit(1).minimumScaleFactor(0.7)
-                                    .frame(maxWidth: .infinity).frame(height: 50)
-                                    .background(aspectMode == mode ? Color.white.opacity(0.94) : rowGlass("asp:\(mode.rawValue)"))
-                                    .clipShape(Capsule())
-                            }.buttonStyle(RowButtonStyle()).focused($focus, equals: "asp:\(mode.rawValue)")
-                        }
-                    }
-                    enhanceToggle("画质增强", "对比 · 饱和", $enhanceQuality)
-                    enhanceToggle("帧率增强", "去隔行", $enhanceFrame)
-                }
-                .padding(24).frame(width: 440, alignment: .leading)
-                .background(.ultraThinMaterial.opacity(0.45)).background(.black.opacity(0.55))
-                .clipShape(RoundedRectangle(cornerRadius: 24))
-                .overlay(RoundedRectangle(cornerRadius: 24).strokeBorder(.white.opacity(0.18), lineWidth: 1))
-                .shadow(color: .black.opacity(0.45), radius: 24, y: 10)
+                sourcePanelCard
             }
             Spacer()
         }
         .padding(.horizontal, 36).padding(.top, 36).ignoresSafeArea()
         .transition(.opacity)
+    }
+    var sourcePanelCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            sourcePanelHeader
+            sourceList
+            Divider()
+            aspectRow
+            enhanceToggle("画质增强", "对比 · 饱和", $enhanceQuality)
+            enhanceToggle("帧率增强", "去隔行", $enhanceFrame)
+        }
+        .padding(24).frame(width: 440, alignment: .leading)
+        .background(.ultraThinMaterial.opacity(0.45)).background(.black.opacity(0.55))
+        .clipShape(RoundedRectangle(cornerRadius: 24))
+        .overlay(RoundedRectangle(cornerRadius: 24).strokeBorder(.white.opacity(0.18), lineWidth: 1))
+        .shadow(color: .black.opacity(0.45), radius: 24, y: 10)
+    }
+    @ViewBuilder var sourcePanelHeader: some View {
+        Text("备选线路").font(.title3.bold()).foregroundStyle(.white)
+        Text("\(channel.name) · \(stats.isEmpty ? "连接中" : stats)")
+            .font(.callout).foregroundStyle(.white.opacity(0.7)).lineLimit(1)
+    }
+    var sourceList: some View {
+        ForEach(Array(channel.sources.enumerated()), id: \.offset) { i, src in
+            sourceButton(i, src)
+        }
+    }
+    func sourceButton(_ i: Int, _ src: Source) -> some View {
+        Button {
+            sourceIndex = i; replayItem = nil
+            withAnimation(.easeOut(duration: 0.2)) { panel = .none }
+            focus = "player"; flashOSD()
+        } label: {
+            sourceButtonLabel(i, src)
+        }.buttonStyle(RowButtonStyle()).focused($focus, equals: "src:\(i)")
+    }
+    func sourceButtonLabel(_ i: Int, _ src: Source) -> some View {
+        HStack(spacing: 12) {
+            Text(sourceShortLabel(src))
+                .font(.title3.weight(.semibold)).foregroundStyle(rowFG("src:\(i)")).lineLimit(1)
+            Spacer()
+            if i == sourceIndex && replayItem == nil {
+                Image(systemName: "checkmark.circle.fill").foregroundStyle(TVTheme.accentBright)
+            }
+        }
+        .padding(.horizontal, 20).frame(height: 64)
+        .background(rowGlass("src:\(i)"))
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+    }
+    var aspectRow: some View {
+        HStack(spacing: 8) {
+            ForEach(AspectMode.allCases, id: \.rawValue) { mode in
+                aspectButton(mode)
+            }
+        }
+    }
+    func aspectButton(_ mode: AspectMode) -> some View {
+        Button {
+            aspectModeRaw = mode.rawValue
+            vlcHolder.view.aspectMode = mode
+            vlcHolder.view.applyAspectMode()
+        } label: {
+            aspectButtonLabel(mode)
+        }.buttonStyle(RowButtonStyle()).focused($focus, equals: "asp:\(mode.rawValue)")
+    }
+    func aspectButtonLabel(_ mode: AspectMode) -> some View {
+        Text(mode.label).font(.callout.weight(.semibold))
+            .foregroundStyle(aspectMode == mode ? Color.black : rowFG("asp:\(mode.rawValue)"))
+            .lineLimit(1).minimumScaleFactor(0.7)
+            .frame(maxWidth: .infinity).frame(height: 50)
+            .background(aspectMode == mode ? Color.white.opacity(0.94) : rowGlass("asp:\(mode.rawValue)"))
+            .clipShape(Capsule())
     }
 
     func enhanceToggle(_ title: String, _ desc: String, _ binding: Binding<Bool>) -> some View {
