@@ -411,7 +411,7 @@ struct GroupChipStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         return configuration.label
             .foregroundStyle(.white)
-            .frame(width: 176, height: 64, alignment: .center)
+            .frame(width: 150, height: 64, alignment: .center)
             .background(selected ? TVTheme.accent : Color.white.opacity(0.14))
             .clipShape(Capsule())
             .overlay(Capsule().strokeBorder(focused ? Color.white : Color.white.opacity(0.18),
@@ -497,6 +497,7 @@ struct ContentView: View {
             } else {
                 VStack(spacing: 18) {
                     // 2.3.0 顶栏胶囊标签（仿 APTV）：最近播放/分组/收藏/配置/设置/搜索 + 右上时钟
+                    ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 10) {
                         Button { homePage = "channels"; selectedGroup = "最近播放" } label: {
                             Text("最近播放").font(.title3.weight(.bold)).lineLimit(1)
@@ -530,6 +531,7 @@ struct ContentView: View {
                             .background(.white.opacity(0.14)).clipShape(Capsule())
                         }
                     }.padding(.horizontal, 40).padding(.top, 24)
+                    }
                     if homePage == "settings" {
                         SettingsView(store: store)
                     } else if homePage == "config" {
