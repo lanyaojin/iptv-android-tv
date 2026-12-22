@@ -590,6 +590,7 @@ lastFrameURL = channel.snapshotURL(bucket: Int(Date().timeIntervalSince1970 / 60
             seekHintTask?.cancel(); seekHintTask = nil
             osdHideTask?.cancel(); osdHideTask = nil
         }
+        .onChange(of: sourceIndex) { _, _ in sameSourceRetried = false }
         .onChange(of: channel.id) { _, _ in
             stallRetryTask?.cancel(); stallRetryTask = nil
             preloadNeighbors(); onChannelChange(channel)
@@ -632,7 +633,7 @@ lastFrameURL = channel.snapshotURL(bucket: Int(Date().timeIntervalSince1970 / 60
     func handleStall() {
         stallCount += 1
         // v15 hotfix: 重试上限 4 次（争议项定版），超限停重试防状态机紧循环闪退
-        if stallCount > 4 {
+        if stallCount > max(4, channel.sources.count + 2) {
             if autoNextChannel && replayItem == nil { switchChannel(1); return }
             connecting = false; flashOSD()
             stats = "线路无响应，已停止自动重试"
@@ -646,7 +647,7 @@ lastFrameURL = channel.snapshotURL(bucket: Int(Date().timeIntervalSince1970 / 60
         // 2.1.4:8081转码对无音频/长GOP地方台502,直连4022字节即达,跳过同源重试直达直连。
         // 举一反三守优先级(电信高清>电信普通>网络高清>网络普通):仅当无电信HD/SD变体
         // (黟县类单电信源)才直跳直连;有变体时按已排序sources依次降级,不跳过电信HD/SD。
-        let hasTelecomVariant = channel.sources.contains { ["HD", "HD·备", "SD", "4K"].contains($0.label) }
+        let hasTelecomVariant = channel.sources.filter { !$0.label.hasPrefix("1905") && $0.label != "GOP快切" && $0.label != "直连原始" }.count > 1
         if replayItem == nil, !hasTelecomVariant, currentURL.absoluteString.contains(":8081/"),
            let i = channel.sources.firstIndex(where: { $0.url.absoluteString.contains(":4022/") }) {
             sourceIndex = i; return
@@ -946,14 +947,11 @@ lastFrameURL = channel.snapshotURL(bucket: Int(Date().timeIntervalSince1970 / 60
     // 2.0.6 换源版2：小字体横向胶囊，右键从右上角丝滑弹出，只显主要信息
     // 2.1.4 线路标清来源-清晰度:电信-HD/SD/4K、网络-HD/SD/8K,无#号
     func sourceShortLabel(_ src: Source) -> String {
-        let net = src.label == "1905"
-        let name = channel.name.uppercased()
-        let q: String
-        if src.label == "4K" || name.contains("4K") { q = "4K" }
-        else if name.contains("8K") { q = "8K" }
-        else if src.label == "SD" { q = "SD" }
-        else { q = "HD" }
-        return (net ? "网络-" : "电信-") + q
+        if src.label.hasPrefix("1905-") { return "网络-" + String(src.label.dropFirst(5)) }
+        if src.label == "1905" { return "网络-HD" }
+        if src.label == "直连原始" { return "电信-SD" }
+        if ["HD","SD","4K","8K"].contains(src.label) { return "电信-" + src.label }
+        return "电信-HD"
     }
     // 2.1.4 信息长条全宽70%透:台标+频道名+当前节目+分辨率+即将播放,无快切;右上当前时间
     var infoCard: some View {

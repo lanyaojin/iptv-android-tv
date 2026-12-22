@@ -227,7 +227,7 @@ final class ChannelStore: ObservableObject {
         for i in chans.indices {
             for v in variants[ChannelGrouping.key(chans[i].name)] ?? [] {
                 for s in v.sources where !chans[i].sources.contains(where: { $0.url == s.url }) {
-                    chans[i].sources.append(Source(label: v.group.isEmpty ? "备源" : v.group, url: s.url))
+                    chans[i].sources.append(Source(label: Self.qualityLabel(name: v.name, group: v.group), url: s.url))
                 }
             }
             // 派生线路：GOP快切8086（上游8081转码，AAC+音量x3，画质音量与默认HD一致）/ 直连4022
@@ -250,26 +250,28 @@ final class ChannelStore: ObservableObject {
         for c in Self.parseChannels(n ?? "") {
             if let i = byKey[ChannelGrouping.key(c.name)] {
                 for s in c.sources where !chans[i].sources.contains(where: { $0.url == s.url }) {
-                    chans[i].sources.append(Source(label: "1905", url: s.url))
+                    chans[i].sources.append(Source(label: "1905-" + Self.qualityLabel(name: c.name, group: c.group), url: s.url))
                 }
             } else if ChannelGrouping.quality(c.name) >= 4 && c.name.uppercased().contains("CCTV") {  // 2.0.6 仅CCTV超高清补入央视，湖南/浙江/LoveNature等不再混入
                 byKey[ChannelGrouping.key(c.name)] = chans.count
                 chans.append(Channel(name: c.name, group: "央视", logo: c.logo,
-                                     sources: c.sources.map { Source(label: "1905", url: $0.url) },
+                                     sources: c.sources.map { Source(label: "1905-" + Self.qualityLabel(name: c.name, group: c.group), url: $0.url) },
                                      playable: false))
             }
         }
         // 2.0.5 源优先级（用户原则，全频道）：机顶盒高清 > 机顶盒SD > 1905高清 > 一般源。
         // 稳定排序写死，不依赖各订阅合并顺序；GOP快切为机顶盒高清派生，仍默认。
         func rank(_ src: Source) -> Int {
+            // 既定优先级:电信高清>电信普通>网络高清>网络普通
             switch src.label {
             case "GOP快切": return 0
-            case "默认", "HD", "4K": return 1
+            case "默认", "HD", "4K", "8K": return 1
             case "HD·备": return 2
             case "SD": return 3
             case "直连原始": return 4
-            case "1905": return 5
-            default: return 6
+            case "1905-8K", "1905-4K", "1905-HD": return 5
+            case "1905-SD", "1905": return 6
+            default: return 7
             }
         }
         for i in chans.indices {
@@ -325,6 +327,13 @@ final class ChannelStore: ObservableObject {
         return String(decoding: d, as: UTF8.self)
     }
 
+    static func qualityLabel(name: String, group: String) -> String {
+        let t = (name + " " + group).uppercased()
+        if t.contains("8K") { return "8K" }
+        if t.contains("4K") || t.contains("UHD") { return "4K" }
+        if t.contains("SD") || t.contains("标清") || t.contains("普通") { return "SD" }
+        return "HD"
+    }
     static func parseChannels(_ text: String) -> [Channel] {
         var result: [Channel] = []
         var name = "", group = "", logo: String?; var playable = true
