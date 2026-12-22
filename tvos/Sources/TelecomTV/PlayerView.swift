@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import VLCKitSPM
+// 2.1.4 build50
 
 // MARK: - 主题（tvOS HIG + Liquid Glass）
 // tvOS 默认字号 29pt、最小 23pt；SF Pro 系统字体，字重只用 medium/semibold/bold。
