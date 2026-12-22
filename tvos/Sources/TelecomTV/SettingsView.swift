@@ -1,6 +1,6 @@
 import SwiftUI
 
-// 2.3.0 独立设置界面（界面布局仿 APTV 设置页，代码自研；APTV 为闭源软件，
+// 2.1.2 独立设置界面（界面布局仿 APTV 设置页，代码自研；APTV 为闭源软件，
 // 本项目仅借鉴其界面布局与交互逻辑，不复制其代码与素材）。
 // 原则：只放真能生效的开关；iCloud/HomePod 侧载免费签名不支持，灰显说明不做假开关。
 struct SettingsView: View {
@@ -29,7 +29,7 @@ struct SettingsView: View {
     @State var cleared = false
 
     var version: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.3.0"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.1.2"
     }
     func rowFG(_ id: String) -> Color { focus == id ? .black : .white }
     func rowFG2(_ id: String) -> Color { focus == id ? Color.black.opacity(0.6) : Color.white.opacity(0.65) }

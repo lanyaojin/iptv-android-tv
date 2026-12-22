@@ -449,7 +449,7 @@ struct ContentView: View {
     @State var snapBucket = Int(Date().timeIntervalSince1970 / 60)
     @StateObject var library = LibraryStore.shared
     @FocusState var focusedCard: String?
-    // 2.3.0 APTV 式首页：顶部胶囊标签（最近播放/分组/收藏/配置/设置/搜索）
+    // 2.1.2 APTV 式首页：顶部胶囊标签（最近播放/分组/收藏/配置/设置/搜索）
     @State var homePage = "channels"  // channels/config/settings/search
     @State var searchText = ""
     @AppStorage("showPreview") var showPreview = true
@@ -496,7 +496,7 @@ struct ContentView: View {
                 }
             } else {
                 VStack(spacing: 18) {
-                    // 2.3.0 顶栏胶囊标签（仿 APTV）：最近播放/分组/收藏/配置/设置/搜索 + 右上时钟
+                    // 2.1.2 顶栏胶囊标签（仿 APTV）：最近播放/分组/收藏/配置/设置/搜索 + 右上时钟
                     ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 10) {
                         Button { homePage = "channels"; selectedGroup = "最近播放" } label: {

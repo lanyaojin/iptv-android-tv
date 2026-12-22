@@ -946,7 +946,7 @@ lastFrameURL = channel.snapshotURL(bucket: Int(Date().timeIntervalSince1970 / 60
         default: return label
         }
     }
-    // 2.3.0 进台信息卡（仿 APTV 右上卡，代码自研）：频道/分辨率/线路/正在-即将
+    // 2.1.2 进台信息卡（仿 APTV 右上卡，代码自研）：频道/分辨率/线路/正在-即将
     var infoCard: some View {
         VStack {
             HStack {
@@ -989,7 +989,7 @@ lastFrameURL = channel.snapshotURL(bucket: Int(Date().timeIntervalSince1970 / 60
         .transition(.move(edge: .trailing).combined(with: .opacity))
     }
 
-    // 2.3.0 右键备选线路（仿 APTV 右侧玻璃面板）：线路卡竖排+关键信息+画面比例/增强
+    // 2.1.2 右键备选线路（仿 APTV 右侧玻璃面板）：线路卡竖排+关键信息+画面比例/增强
     var sourcePanel: some View {
         HStack(spacing: 0) {
             Spacer()
