@@ -23,7 +23,7 @@ struct SettingsView: View {
     @AppStorage("appLogo") var appLogo = true
     @AppStorage("autoEPG") var autoEPG = true
     @AppStorage("showSourceAddress") var showSourceAddress = false
-    @AppStorage("gridColumns") var gridColumns = 4
+    @AppStorage("gridColumns") var gridColumns = 5
     @AppStorage("lightHome") var lightHome = false
     @State var cacheText = ""
     @State var cleared = false
@@ -120,7 +120,7 @@ struct SettingsView: View {
     @ViewBuilder var generalSection: some View {
                 sectionTitle("通用")
                 infoRow("语言", "简体中文")
-                infoRow("首屏样式", "4 列网格")
+                infoRow("首屏样式", "5 列网格")
                 cycleRow("cache", "缓存", cleared ? "已清理" : cacheText) {
                     URLCache.shared.removeAllCachedResponses()
                     cleared = true; cacheText = "0 MB"

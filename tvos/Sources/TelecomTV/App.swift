@@ -411,7 +411,7 @@ struct TopBarItemStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .foregroundStyle(Color(red: 0.16, green: 0.22, blue: 0.32))
-            .padding(.horizontal, 20).frame(height: 58)
+            .padding(.horizontal, 18).frame(height: 50)
             .background(selected ? Color(red: 0.62, green: 0.72, blue: 0.85).opacity(0.85) : Color.clear)
             .clipShape(Capsule())
             .overlay(Capsule().strokeBorder(focused ? Color.white : Color.clear, lineWidth: 3))
@@ -459,9 +459,10 @@ struct ContentView: View {
     @AppStorage("showDelay") var showDelay = true
     @AppStorage("previewAnim") var previewAnim = true
     @AppStorage("appLogo") var appLogo = true
-    @AppStorage("gridColumns") var gridColumns = 4
+    @AppStorage("gridColumns") var gridColumns = 5
     @AppStorage("lightHome") var lightHome = false
     @AppStorage("recordProgress") var recordProgress = true
+    @State var toastText = ""  // 按键瞬时提示（收藏/取消收藏），不常驻占底部
     // 2.0.7 打开直达上次频道：冷启动有上次频道时只显启动页等频道表，
     // 不先闪首页预览墙再跳播放；手动进台/退出回首页后 didAutoOpen 置真，
     // 首页正常显示。频道不存在时 openLastChannel 清 lastChannel 回首页。
@@ -488,7 +489,7 @@ struct ContentView: View {
                     Button("重试") { Task { await store.load() } }
                 }
             } else {
-                VStack(spacing: 18) {
+                VStack(spacing: 10) {
                     // 2.1.3 顶栏：单条胶囊（图标+两字分组）+ 右上时钟（仿 APTV 照片）
                     HStack(alignment: .center, spacing: 24) {
                         HStack(spacing: 2) {
@@ -506,7 +507,7 @@ struct ContentView: View {
                             topItem("settings", icon: "gearshape", label: "设置") { homePage = "settings" }
                             topItem("search", icon: "magnifyingglass", label: "") { homePage = "search" }
                         }
-                        .padding(.horizontal, 14).padding(.vertical, 8)
+                        .padding(.horizontal, 10).padding(.vertical, 6)
                         .background(Color(red: 0.78, green: 0.85, blue: 0.93).opacity(0.9))
                         .clipShape(Capsule())
                         .shadow(color: .black.opacity(0.12), radius: 10, y: 4)
@@ -514,18 +515,18 @@ struct ContentView: View {
                         TimelineView(.periodic(from: .now, by: 1)) { ctx in
                             VStack(spacing: 0) {
                                 Text(ctx.date, format: .dateTime.hour(.twoDigits(amPM: .omitted)).minute().second())
-                                    .font(.system(size: 40, weight: .medium).monospacedDigit())
+                                    .font(.system(size: 33, weight: .medium).monospacedDigit())
                                     .foregroundStyle(Color(red: 0.16, green: 0.22, blue: 0.32)).lineLimit(1)
                                 Text(ctx.date, format: .dateTime.month().day().weekday(.abbreviated))
-                                    .font(.system(size: 20, weight: .medium))
+                                    .font(.system(size: 18, weight: .medium))
                                     .foregroundStyle(Color(red: 0.16, green: 0.22, blue: 0.32).opacity(0.6)).lineLimit(1)
                             }
-                            .padding(.horizontal, 26).padding(.vertical, 10)
+                            .padding(.horizontal, 22).padding(.vertical, 7)
                             .background(Color.white.opacity(0.45))
                             .clipShape(RoundedRectangle(cornerRadius: 18))
                         }
                         .fixedSize()
-                    }.padding(.horizontal, 56).padding(.top, 28)
+                    }.padding(.horizontal, 48).padding(.top, 14)
                     if homePage == "settings" {
                         SettingsView(store: store)
                     } else if homePage == "config" {
@@ -541,12 +542,12 @@ struct ContentView: View {
                             Spacer()
                         }
                     } else {
-                    // 预览卡片墙（4 列，仿 APTV）
+                    // 预览卡片墙（5 列等比例缩小，上下 3 整行+第 4 行露头，仿 APTV）
                     ScrollView {
-                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 36), count: 4), spacing: 34) {
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 26), count: 5), spacing: 20) {
                             ForEach(Array(currentChannels.enumerated()), id: \.element.id) { idx, ch in
                                 Button { didAutoOpen = true; playing = ch; lastChannel = ch.name; if recordProgress { library.recordRecent(ch.name) } } label: {
-                                    VStack(alignment: .leading, spacing: 8) {
+                                    VStack(alignment: .leading, spacing: 4) {
                                         // 2.0.3 预览统一16:9等高：截图源图比例不一，
                                         // 用GeometryReader定框+scaledToFill裁切，禁止原图尺寸撑高卡片
                                         GeometryReader { geo in
@@ -596,32 +597,32 @@ struct ContentView: View {
                                                                                 }.frame(maxWidth: .infinity).aspectRatio(16/9, contentMode: .fit)
                                         // 2.1.3 卡下：频道名完整 + 台标右对齐；次行当前节目名+时段；进度细条
                                         HStack(alignment: .center, spacing: 10) {
-                                            Text(ch.name).font(.system(size: 29, weight: .semibold))
+                                            Text(ch.name).font(.system(size: 25, weight: .semibold))
                                                 .foregroundStyle(Color(red: 0.13, green: 0.18, blue: 0.27))
                                                 .lineLimit(1).minimumScaleFactor(0.55)
                                             if library.isFavorite(ch.name) {
-                                                Image(systemName: "star.fill").font(.system(size: 22)).foregroundStyle(.orange)
+                                                Image(systemName: "star.fill").font(.system(size: 20)).foregroundStyle(.orange)
                                             }
                                             Spacer(minLength: 6)
                                             if appLogo, let lg = ch.logo, let u = URL(string: lg) {
                                                 AsyncImage(url: u) { img in
                                                     img.resizable().scaledToFit()
                                                 } placeholder: { Color.clear }
-                                                .frame(width: 84, height: 32)
+                                                .frame(width: 72, height: 28)
                                             }
-                                        }.padding(.horizontal, 4).frame(height: 38)
+                                        }.padding(.horizontal, 4).frame(height: 32)
                                         HStack(spacing: 10) {
                                             Text(store.currentProgram(for: ch)?.program ?? "暂无节目信息")
-                                                .font(.system(size: 24, weight: .regular))
+                                                .font(.system(size: 21, weight: .regular))
                                                 .foregroundStyle(Color(red: 0.13, green: 0.18, blue: 0.27).opacity(0.68))
                                                 .lineLimit(1).truncationMode(.tail)
                                             Spacer(minLength: 6)
                                             if let p = store.currentProgram(for: ch), !p.timeRange.isEmpty {
-                                                Text(p.timeRange).font(.system(size: 21).monospacedDigit())
+                                                Text(p.timeRange).font(.system(size: 19).monospacedDigit())
                                                     .foregroundStyle(Color(red: 0.13, green: 0.18, blue: 0.27).opacity(0.5))
                                                     .lineLimit(1).fixedSize()
                                             }
-                                        }.padding(.horizontal, 4).frame(height: 32)
+                                        }.padding(.horizontal, 4).frame(height: 28)
                                         ProgressBar(value: store.currentProgram(for: ch)?.progress ?? 0, height: 3)
                                             .padding(.horizontal, 4)
                                             .opacity(showDelay && store.currentProgram(for: ch)?.progress != nil ? 1 : 0)
@@ -629,19 +630,23 @@ struct ContentView: View {
                                 }.buttonStyle(ChannelCardStyle(focused: focusedCard == ch.name))
                                 .focused($focusedCard, equals: ch.name)
                             }
-                        }.padding(.horizontal, 64).padding(.vertical, 22)
+                        }.padding(.horizontal, 48).padding(.vertical, 12)
                     }
-                    HStack {
-                        Spacer()
-                        Text("按下 ▶|| 收藏 · 左键节目单 · 右键备选线路")
-                            .font(.callout).foregroundStyle(Color(red:0.16,green:0.22,blue:0.32).opacity(0.65))
-                            .padding(.horizontal, 16).padding(.vertical, 6)
-                            .background(Color.white.opacity(0.45)).clipShape(Capsule())
-                    }.padding(.horizontal, 40).padding(.bottom, 16)
+
                     }
                 }
             }
         }
+        .overlay(alignment: .bottom) {
+            if !toastText.isEmpty {
+                Text(toastText).font(.system(size: 25, weight: .semibold)).foregroundStyle(.white)
+                    .padding(.horizontal, 28).padding(.vertical, 14)
+                    .background(Color(red: 0.12, green: 0.16, blue: 0.25).opacity(0.9))
+                    .clipShape(Capsule()).shadow(color: .black.opacity(0.3), radius: 14, y: 6)
+                    .padding(.bottom, 36).transition(.opacity)
+            }
+        }
+        .animation(.easeOut(duration: 0.2), value: toastText)
         .task { await store.load()
             // 1.2.6 预览强制刷新：版本变化（刚装新版）立即通知系统重拉，
             // 否则 10 分钟节流。旧版 30 分钟节流+固定图名，重启仍旧图。
@@ -670,7 +675,13 @@ struct ContentView: View {
             openPending()
         }
         .onPlayPauseCommand {
-            if playing == nil, let n = focusedCard { library.toggleFavorite(n) }
+            if playing == nil, let n = focusedCard {
+                library.toggleFavorite(n)
+                toastText = library.isFavorite(n) ? "★ 已收藏 \(n)" : "已取消收藏 \(n)"
+                let shown = toastText
+                Task { try? await Task.sleep(nanoseconds: 1_600_000_000)
+                       if toastText == shown { toastText = "" } }
+            }
         }
         .fullScreenCover(item: $playing) { ch in
             PlayerView(store: store, channel: ch, onExit: { didAutoOpen = true; playing = nil },
@@ -698,9 +709,9 @@ struct ContentView: View {
             : (homePage == "channels" && (selectedGroup ?? store.groups.first?.0) == id)
         Button(action: action) {
             HStack(spacing: 8) {
-                Image(systemName: icon).font(.system(size: 24, weight: .medium))
+                Image(systemName: icon).font(.system(size: 22, weight: .medium))
                 if !label.isEmpty {
-                    Text(label).font(.system(size: 26, weight: .semibold)).lineLimit(1).fixedSize()
+                    Text(label).font(.system(size: 24, weight: .semibold)).lineLimit(1).fixedSize()
                 }
             }
         }
