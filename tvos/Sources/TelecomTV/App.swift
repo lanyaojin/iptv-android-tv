@@ -503,7 +503,6 @@ struct ContentView: View {
                             }
                             topItem("收藏", icon: "heart", label: "收藏") {
                                 homePage = "channels"; selectedGroup = "收藏" }
-                            topItem("config", icon: "folder", label: "配置") { homePage = "config" }
                             topItem("settings", icon: "gearshape", label: "设置") { homePage = "settings" }
                             topItem("search", icon: "magnifyingglass", label: "") { homePage = "search" }
                         }
@@ -545,7 +544,7 @@ struct ContentView: View {
                     } else {
                     // 预览卡片墙（5 列等比例缩小，上下 3 整行+第 4 行露头，仿 APTV）
                     ScrollView {
-                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 32), count: 5), spacing: 20) {
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 32), count: min(6, max(3, gridColumns))), spacing: 20) {
                             ForEach(Array(currentChannels.enumerated()), id: \.element.id) { idx, ch in
                                 Button { didAutoOpen = true; playing = ch; lastChannel = ch.name; if recordProgress { library.recordRecent(ch.name) } } label: {
                                     VStack(alignment: .leading, spacing: 4) {

@@ -28,9 +28,10 @@ struct SettingsView: View {
     @State var cacheText = ""
     @State var cleared = false
     @State var refreshed = false
+    @State var showColumnPicker = false
 
     var version: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.1.3"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.1.4"
     }
     func rowFG(_ id: String) -> Color { Color(red: 0.13, green: 0.18, blue: 0.27) }
     func rowFG2(_ id: String) -> Color { Color(red: 0.13, green: 0.18, blue: 0.27).opacity(0.6) }
@@ -73,12 +74,12 @@ struct SettingsView: View {
 
     @ViewBuilder func infoRow(_ title: String, _ value: String) -> some View {
         HStack(spacing: 16) {
-            Text(title).font(.system(size: 27, weight: .semibold)).foregroundStyle(Color.white.opacity(0.55))
+            Text(title).font(.system(size: 27, weight: .semibold)).foregroundStyle(rowFG(title))
             Spacer()
-            Text(value).font(.system(size: 26, weight: .medium)).foregroundStyle(Color.white.opacity(0.45)).lineLimit(1)
+            Text(value).font(.system(size: 26, weight: .medium)).foregroundStyle(rowFG2(title)).lineLimit(1)
         }
         .padding(.horizontal, 26).frame(height: 72)
-        .background(Color.white.opacity(0.32))
+        .background(Color.white.opacity(0.45))
         .clipShape(RoundedRectangle(cornerRadius: 18))
     }
 
@@ -111,6 +112,48 @@ struct SettingsView: View {
                 .padding(.horizontal, 8).padding(.trailing, 56).padding(.bottom, 60)
             }
         }
+
+        .overlay {
+            if showColumnPicker {
+                ZStack {
+                    Color.black.opacity(0.45).ignoresSafeArea()
+                    VStack(spacing: 16) {
+                        Text("首屏列数").font(.system(size: 34, weight: .bold))
+                            .foregroundStyle(Color(red: 0.13, green: 0.18, blue: 0.27))
+                        ForEach(3...6, id: \.self) { n in
+                            Button {
+                                gridColumns = n; showColumnPicker = false
+                            } label: {
+                                HStack {
+                                    Text("\(n) 列").font(.system(size: 28, weight: .semibold))
+                                    Spacer()
+                                    if gridColumns == n { Image(systemName: "checkmark") }
+                                }
+                                .foregroundStyle(Color(red: 0.13, green: 0.18, blue: 0.27))
+                                .padding(.horizontal, 30).frame(width: 420, height: 68)
+                                .background(focus == "col:\(n)" || gridColumns == n ? Color.white : Color.white.opacity(0.55))
+                                .clipShape(Capsule())
+                            }.buttonStyle(RowButtonStyle()).focused($focus, equals: "col:\(n)")
+                        }
+                        Button { showColumnPicker = false } label: {
+                            Text("取消").font(.system(size: 28, weight: .medium))
+                                .foregroundStyle(Color(red: 0.13, green: 0.18, blue: 0.27))
+                                .frame(width: 420, height: 68)
+                                .background(Color.white.opacity(0.55)).clipShape(Capsule())
+                        }.buttonStyle(RowButtonStyle()).focused($focus, equals: "col:cancel")
+                    }
+                    .padding(36)
+                    .background(Color(red: 0.86, green: 0.91, blue: 0.98))
+                    .clipShape(RoundedRectangle(cornerRadius: 32))
+                    .shadow(color: .black.opacity(0.35), radius: 30, y: 12)
+                }
+                .transition(.opacity)
+            }
+        }
+        .animation(.easeOut(duration: 0.2), value: showColumnPicker)
+        .onChange(of: showColumnPicker) { _, open in
+            if open { DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { focus = "col:\(gridColumns)" } }
+        }
         .onAppear {
             let mb = Double(URLCache.shared.currentDiskUsage) / 1048576.0
             cacheText = String(format: "%.2f MB", mb)
@@ -120,7 +163,7 @@ struct SettingsView: View {
     @ViewBuilder var generalSection: some View {
                 sectionTitle("通用")
                 infoRow("语言", "简体中文")
-                infoRow("首屏样式", "5 列网格")
+                cycleRow("columns", "首屏列数", "\(min(6, max(3, gridColumns))) 列") { showColumnPicker = true }
                 cycleRow("cache", "缓存", cleared ? "已清理" : cacheText) {
                     URLCache.shared.removeAllCachedResponses()
                     cleared = true; cacheText = "0 MB"
@@ -131,7 +174,7 @@ struct SettingsView: View {
                 sectionTitle("视频")
                 infoRow("首选播放器", "VLCKit")
                 toggleRow("autoNext", "自动下一频道", "线路全部无响应时自动切下一台", $autoNextChannel)
-                toggleRow("infoCard", "频道信息卡片", "进台右上信息卡", $showInfoCard)
+                toggleRow("infoCard", "频道信息卡片", "下方信息长条", $showInfoCard)
                 toggleRow("record", "记录播放进度", "记录最近播放", $recordProgress)
                 toggleRow("blackZap", "换台时黑屏", "关=旧画面垫底无缝换台", $blackOnZap)
                 cycleRow("aspect", "默认纵横比", (AspectMode(rawValue: aspectModeRaw) ?? .original).label) {
@@ -169,8 +212,8 @@ struct SettingsView: View {
 
     @ViewBuilder var configSection: some View {
                 sectionTitle("配置")
-                infoRow("电信TV", "#1 订阅 · \(store.channels.count) 频道 · \(store.groups.count) 分组 · 使用中")
-                infoRow("1905 网络源", "#2 备源 · 同名台合并为备选线路 · 使用中")
+                infoRow("电信TV", "订阅 · \(store.channels.count) 频道 · \(store.groups.count) 分组 · 使用中")
+                infoRow("1905 网络源", "备源 · 同名台合并为备选线路 · 使用中")
                 cycleRow("refreshCfg", "刷新配置", refreshed ? "已刷新" : "") {
                     refreshed = true
                     Task { await store.load() }
