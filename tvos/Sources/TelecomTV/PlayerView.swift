@@ -1085,7 +1085,7 @@ struct PlayerView: View {
             }
             Spacer()
         }
-        .padding(.trailing, 64).padding(.top, 70).ignoresSafeArea()
+        .padding(.trailing, 64).padding(.top, 64).ignoresSafeArea()  // 上/右边距等宽
         .transition(.opacity)
     }
     var sourcePanelCard: some View {
@@ -1098,9 +1098,9 @@ struct PlayerView: View {
             cacheRow
             Text("超上限自动淘汰最旧 · 设置里也可一键清理")
                 .font(.system(size: 18)).foregroundStyle(.yellow.opacity(0.85)).lineLimit(1)
-            Spacer(minLength: 0)
         }
-        .padding(20).frame(width: 448, height: 448, alignment: .topLeading)
+        // 高度随内容收缩,无下空白;四边内边距等宽20
+        .padding(20).frame(width: 448, alignment: .topLeading)
         .background(.ultraThinMaterial.opacity(0.45)).background(.black.opacity(0.55))
         .clipShape(RoundedRectangle(cornerRadius: 24))
         .overlay(RoundedRectangle(cornerRadius: 24).strokeBorder(.white.opacity(0.18), lineWidth: 1))
