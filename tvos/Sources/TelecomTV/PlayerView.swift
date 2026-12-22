@@ -1182,6 +1182,12 @@ lastFrameURL = channel.snapshotURL(bucket: Int(Date().timeIntervalSince1970 / 60
     // zap 横幅：顶部居中最大宽 680、圆角 24、黑45%+玻璃（Nuvio 数值）
     var zapBanner: some View {
         VStack {
+            zapBannerCard
+            Spacer()
+        }.padding(.top, 44)
+        .transition(.opacity)
+    }
+    var zapBannerCard: some View {
             HStack(spacing: 18) {
                 LogoView(logo: channel.logo, name: channel.name, w: 96, h: 64)
                 VStack(alignment: .leading, spacing: 5) {
@@ -1211,9 +1217,6 @@ lastFrameURL = channel.snapshotURL(bucket: Int(Date().timeIntervalSince1970 / 60
             .clipShape(RoundedRectangle(cornerRadius: TVTheme.Radius.hud))
             .overlay(RoundedRectangle(cornerRadius: TVTheme.Radius.hud)
                 .strokeBorder(.white.opacity(0.20), lineWidth: 1))
-            Spacer()
-        }.padding(.top, 44)
-        .transition(.opacity)
     }
     func flashZap() {
         flashOSD()

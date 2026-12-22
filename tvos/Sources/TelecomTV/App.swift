@@ -481,48 +481,7 @@ struct ContentView: View {
     }
 
     var body: some View {
-        ZStack {
-            // 2.1.3 浅蓝背景（仿 APTV 照片），干净无截图模糊层
-            LinearGradient(colors: [Color(red: 0.86, green: 0.91, blue: 0.98),
-                                    Color(red: 0.74, green: 0.83, blue: 0.94)],
-                           startPoint: .top, endPoint: .bottom).ignoresSafeArea()
-            if store.loading || splashPending {
-                VStack(spacing: 30) {
-                    Text("电信TV").font(.system(size: 90, weight: .black)).foregroundStyle(Color(red:0.16,green:0.22,blue:0.32))
-                    ProgressView().scaleEffect(1.6)
-                    Text("加载频道…").font(.title3.weight(.medium)).foregroundStyle(Color(red:0.16,green:0.22,blue:0.32).opacity(0.62))
-                }
-            } else if let e = store.error, store.channels.isEmpty {
-                VStack(spacing: 24) {
-                    Text(e).font(.title2).foregroundStyle(Color(red:0.16,green:0.22,blue:0.32))
-                    Button("重试") { Task { await store.load() } }
-                }
-            } else {
-                VStack(spacing: 10) {
-                    // 2.1.3 顶栏：单条胶囊（图标+两字分组）+ 右上时钟（仿 APTV 照片）
-                    topBar
-                    if homePage == "settings" {
-                        SettingsView(store: store)
-                    } else if homePage == "config" {
-                        SettingsView(store: store)  // 2.1.3 配置融入设置
-                    } else if homePage == "search" {
-                        searchView
-                    } else if selectedGroup == "收藏" && library.favorites.isEmpty {
-                        VStack(spacing: 20) {
-                            Spacer()
-                            Image(systemName: "star").font(.system(size: 80)).foregroundStyle(Color(red:0.16,green:0.22,blue:0.32).opacity(0.5))
-                            Text("未收藏任何频道").font(.title2.bold()).foregroundStyle(Color(red:0.16,green:0.22,blue:0.32))
-                            Text("聚焦频道卡按播放/暂停键收藏").font(.title3).foregroundStyle(Color(red:0.16,green:0.22,blue:0.32).opacity(0.6))
-                            Spacer()
-                        }
-                    } else {
-                    // 预览卡片墙（5 列等比例缩小，上下 3 整行+第 4 行露头，仿 APTV）
-                    channelGrid
-
-                    }
-                }
-            }
-        }
+        homeRoot
         .overlay(alignment: .bottom) {
             if !toastText.isEmpty {
                 Text(toastText).font(.system(size: 25, weight: .semibold)).foregroundStyle(.white)
@@ -715,6 +674,50 @@ struct ContentView: View {
         }
         .buttonStyle(TopBarItemStyle(selected: selected, focused: focusedGroup == id))
         .focused($focusedGroup, equals: id)
+    }
+    var homeRoot: some View {
+        ZStack {
+            // 2.1.3 浅蓝背景（仿 APTV 照片），干净无截图模糊层
+            LinearGradient(colors: [Color(red: 0.86, green: 0.91, blue: 0.98),
+                                    Color(red: 0.74, green: 0.83, blue: 0.94)],
+                           startPoint: .top, endPoint: .bottom).ignoresSafeArea()
+            if store.loading || splashPending {
+                VStack(spacing: 30) {
+                    Text("电信TV").font(.system(size: 90, weight: .black)).foregroundStyle(Color(red:0.16,green:0.22,blue:0.32))
+                    ProgressView().scaleEffect(1.6)
+                    Text("加载频道…").font(.title3.weight(.medium)).foregroundStyle(Color(red:0.16,green:0.22,blue:0.32).opacity(0.62))
+                }
+            } else if let e = store.error, store.channels.isEmpty {
+                VStack(spacing: 24) {
+                    Text(e).font(.title2).foregroundStyle(Color(red:0.16,green:0.22,blue:0.32))
+                    Button("重试") { Task { await store.load() } }
+                }
+            } else {
+                VStack(spacing: 10) {
+                    // 2.1.3 顶栏：单条胶囊（图标+两字分组）+ 右上时钟（仿 APTV 照片）
+                    topBar
+                    if homePage == "settings" {
+                        SettingsView(store: store)
+                    } else if homePage == "config" {
+                        SettingsView(store: store)  // 2.1.3 配置融入设置
+                    } else if homePage == "search" {
+                        searchView
+                    } else if selectedGroup == "收藏" && library.favorites.isEmpty {
+                        VStack(spacing: 20) {
+                            Spacer()
+                            Image(systemName: "star").font(.system(size: 80)).foregroundStyle(Color(red:0.16,green:0.22,blue:0.32).opacity(0.5))
+                            Text("未收藏任何频道").font(.title2.bold()).foregroundStyle(Color(red:0.16,green:0.22,blue:0.32))
+                            Text("聚焦频道卡按播放/暂停键收藏").font(.title3).foregroundStyle(Color(red:0.16,green:0.22,blue:0.32).opacity(0.6))
+                            Spacer()
+                        }
+                    } else {
+                    // 预览卡片墙（5 列等比例缩小，上下 3 整行+第 4 行露头，仿 APTV）
+                    channelGrid
+
+                    }
+                }
+            }
+        }
     }
     // CI type-check 拆分:网格/搜索行子视图,行为不变
     func searchRow(_ ch: Channel) -> some View {

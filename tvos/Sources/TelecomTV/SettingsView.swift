@@ -89,11 +89,7 @@ struct SettingsView: View {
     }
 
     var body: some View {
-        HStack(alignment: .top, spacing: 44) {
-            settingsLeftColumn
-
-            settingsScrollColumn
-        }
+        settingsRoot
 
         .overlay { if showColumnPicker { columnPicker } }
         .animation(.easeOut(duration: 0.2), value: showColumnPicker)
@@ -131,6 +127,13 @@ struct SettingsView: View {
         .transition(.opacity)
     }
 
+    var settingsRoot: some View {
+        HStack(alignment: .top, spacing: 44) {
+            settingsLeftColumn
+
+            settingsScrollColumn
+        }
+    }
     // CI type-check 拆分:左栏/列表/列数按钮各自子视图,布局/焦点不变
     var settingsLeftColumn: some View {
             VStack(alignment: .leading, spacing: 16) {
