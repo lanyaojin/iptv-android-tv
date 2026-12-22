@@ -517,13 +517,7 @@ struct ContentView: View {
                         }
                     } else {
                     // 预览卡片墙（5 列等比例缩小，上下 3 整行+第 4 行露头，仿 APTV）
-                    ScrollView {
-                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 32), count: min(6, max(3, gridColumns))), spacing: 20) {
-                            ForEach(Array(currentChannels.enumerated()), id: \.element.id) { idx, ch in
-                                channelCard(idx, ch)
-                            }
-                        }.padding(.horizontal, 64).padding(.vertical, 12)
-                    }
+                    channelGrid
 
                     }
                 }
@@ -722,16 +716,8 @@ struct ContentView: View {
         .buttonStyle(TopBarItemStyle(selected: selected, focused: focusedGroup == id))
         .focused($focusedGroup, equals: id)
     }
-    var searchView: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            TextField("搜索频道或节目", text: $searchText)
-                .font(.title2).padding(.horizontal, 40)
-            ScrollView {
-                LazyVStack(spacing: 10) {
-                    ForEach(store.channels.filter {
-                        searchText.isEmpty || $0.name.contains(searchText)
-                        || (store.currentProgram(for: $0)?.program.contains(searchText) ?? false)
-                    }) { ch in
+    // CI type-check 拆分:网格/搜索行子视图,行为不变
+    func searchRow(_ ch: Channel) -> some View {
                         Button { didAutoOpen = true; playing = ch; lastChannel = ch.name
                                  if recordProgress { library.recordRecent(ch.name) } } label: {
                             HStack(spacing: 16) {
@@ -747,6 +733,28 @@ struct ContentView: View {
                             .background(Color.white.opacity(0.5))
                             .clipShape(RoundedRectangle(cornerRadius: 16))
                         }.buttonStyle(RowButtonStyle())
+    }
+
+    var channelGrid: some View {
+                    ScrollView {
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 32), count: min(6, max(3, gridColumns))), spacing: 20) {
+                            ForEach(Array(currentChannels.enumerated()), id: \.element.id) { idx, ch in
+                                channelCard(idx, ch)
+                            }
+                        }.padding(.horizontal, 64).padding(.vertical, 12)
+                    }
+    }
+    var searchView: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            TextField("搜索频道或节目", text: $searchText)
+                .font(.title2).padding(.horizontal, 40)
+            ScrollView {
+                LazyVStack(spacing: 10) {
+                    ForEach(store.channels.filter {
+                        searchText.isEmpty || $0.name.contains(searchText)
+                        || (store.currentProgram(for: $0)?.program.contains(searchText) ?? false)
+                    }) { ch in
+                        searchRow(ch)
                     }
                 }.padding(.horizontal, 40).padding(.bottom, 40)
             }

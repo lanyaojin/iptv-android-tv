@@ -446,70 +446,12 @@ struct PlayerView: View {
             // 2.0 zap 横幅（移植 Nuvio PlayerLiveZapBanner）：换台按键瞬间弹
             // 目标台，停留 3.5s 淡出；底部 OSD 保留给 select 唤出。
             if panel == .none && showInfoCard && (showOSD || connecting) { infoCard }
-            if panel == .none && (connecting || (showOSD && enhanceQuality)) {
-                ZStack {
-                    if connecting {
-                        HStack {
-                            Text("‹").font(.system(size: 72, weight: .light)).foregroundStyle(.white.opacity(0.6))
-                            Spacer()
-                            Text("›").font(.system(size: 72, weight: .light)).foregroundStyle(.white.opacity(0.6))
-                        }.padding(.horizontal, 28)
-                    }
-                    if showOSD && enhanceQuality {
-                        VStack { Spacer(); HStack { Spacer()
-                            Text("画面增强").font(.callout.bold()).foregroundStyle(.white)
-                                .padding(.horizontal, 18).padding(.vertical, 8)
-                                .background(.black.opacity(0.55)).clipShape(Capsule())
-                        } }.padding(40)
-                    }
-                }
-            }
+            zapArrowsOverlay
             // 首帧未到：连接提示而非纯黑屏。2.0 缓冲提示 1.25s 门槛
             // （借鉴 Nuvio 分级延迟上屏），短暂抖动不弹提示打扰观看。
-            if connecting && panel == .none && Date().timeIntervalSince(connectingSince) > 1.25 {
-                VStack(spacing: 24) {
-                    LogoView(logo: channel.logo, name: channel.name, w: 168, h: 96)
-                    ProgressView().scaleEffect(1.4).tint(.white)
-                    Text("正在连接 \(channel.name)")
-                        .font(.title3.weight(.semibold)).foregroundStyle(TVTheme.primary)
-                    if stallCount > 0 {
-                        Text("线路无响应，正在自动切换备源…")
-                            .font(.callout.weight(.medium)).foregroundStyle(TVTheme.secondary)
-                    }
-                }
-                .padding(40)
-                .background(.thinMaterial.opacity(0.92))
-                .background(.black.opacity(0.62))
-                .clipShape(RoundedRectangle(cornerRadius: 24))
-                .overlay(RoundedRectangle(cornerRadius: 24).strokeBorder(.white.opacity(0.22), lineWidth: 1))
-            }
+            connectingCard
 
-            if paused {
-                Image(systemName: "pause.circle.fill").font(.system(size: 120))
-                    .foregroundStyle(.white.opacity(0.85))
-            }
-            if !seekHint.isEmpty && panel == .none {
-                Text(seekHint).font(.largeTitle.bold()).foregroundStyle(TVTheme.primary)
-                    .padding(.horizontal, 36).padding(.vertical, 18)
-                    .background(.thinMaterial.opacity(0.92))
-                    .background(.black.opacity(0.62))
-                    .clipShape(RoundedRectangle(cornerRadius: 20))
-            }
-            switch panel {
-            case .guide: guidePanel
-            case .sources: sourcePanel
-            case .info: infoPanel
-            case .none: EmptyView()
-            }
-            // 中间键承接：无面板时隐藏按钮获焦，select 切换 OSD
-            if panel == .none {
-                Button("") {
-                    if replayItem != nil { vlcHolder.view.togglePause(); paused.toggle() }
-                    // v15 hotfix: select 只唤出 OSD 并重启独立隐藏计时，不再永久 pin（OSD 常驻根因）
-                    flashOSD()
-                }
-                .opacity(0.01).focused($focus, equals: "player")
-            }
+            playerOverlays
         }
         .onMoveCommand { dir in
             guard panel == .none else { return }
@@ -709,19 +651,78 @@ lastFrameURL = channel.snapshotURL(bucket: Int(Date().timeIntervalSince1970 / 60
         panel = .none; focus = "player"; flashOSD(); connecting = true
     }
 
-    // MARK: OSD
-    var osd: some View {
-        VStack {
-            HStack {
-                Spacer()
-                Text(Date.now, format: .dateTime.hour().minute())
-                    .font(.title3.weight(.semibold).monospacedDigit())
-                    .foregroundStyle(TVTheme.primary).padding(14)
-                    .background(.ultraThinMaterial.opacity(0.45))
-                    .background(.black.opacity(0.38))
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
-            }.padding(36)
-            Spacer()
+    // CI type-check 拆分:body/OSD 子视图,行为不变
+    @ViewBuilder var connectingCard: some View {
+            if connecting && panel == .none && Date().timeIntervalSince(connectingSince) > 1.25 {
+                VStack(spacing: 24) {
+                    LogoView(logo: channel.logo, name: channel.name, w: 168, h: 96)
+                    ProgressView().scaleEffect(1.4).tint(.white)
+                    Text("正在连接 \(channel.name)")
+                        .font(.title3.weight(.semibold)).foregroundStyle(TVTheme.primary)
+                    if stallCount > 0 {
+                        Text("线路无响应，正在自动切换备源…")
+                            .font(.callout.weight(.medium)).foregroundStyle(TVTheme.secondary)
+                    }
+                }
+                .padding(40)
+                .background(.thinMaterial.opacity(0.92))
+                .background(.black.opacity(0.62))
+                .clipShape(RoundedRectangle(cornerRadius: 24))
+                .overlay(RoundedRectangle(cornerRadius: 24).strokeBorder(.white.opacity(0.22), lineWidth: 1))
+            }
+    }
+
+    @ViewBuilder var zapArrowsOverlay: some View {
+            if panel == .none && (connecting || (showOSD && enhanceQuality)) {
+                ZStack {
+                    if connecting {
+                        HStack {
+                            Text("‹").font(.system(size: 72, weight: .light)).foregroundStyle(.white.opacity(0.6))
+                            Spacer()
+                            Text("›").font(.system(size: 72, weight: .light)).foregroundStyle(.white.opacity(0.6))
+                        }.padding(.horizontal, 28)
+                    }
+                    if showOSD && enhanceQuality {
+                        VStack { Spacer(); HStack { Spacer()
+                            Text("画面增强").font(.callout.bold()).foregroundStyle(.white)
+                                .padding(.horizontal, 18).padding(.vertical, 8)
+                                .background(.black.opacity(0.55)).clipShape(Capsule())
+                        } }.padding(40)
+                    }
+                }
+            }
+    }
+
+    @ViewBuilder var playerOverlays: some View {
+            if paused {
+                Image(systemName: "pause.circle.fill").font(.system(size: 120))
+                    .foregroundStyle(.white.opacity(0.85))
+            }
+            if !seekHint.isEmpty && panel == .none {
+                Text(seekHint).font(.largeTitle.bold()).foregroundStyle(TVTheme.primary)
+                    .padding(.horizontal, 36).padding(.vertical, 18)
+                    .background(.thinMaterial.opacity(0.92))
+                    .background(.black.opacity(0.62))
+                    .clipShape(RoundedRectangle(cornerRadius: 20))
+            }
+            switch panel {
+            case .guide: guidePanel
+            case .sources: sourcePanel
+            case .info: infoPanel
+            case .none: EmptyView()
+            }
+            // 中间键承接：无面板时隐藏按钮获焦，select 切换 OSD
+            if panel == .none {
+                Button("") {
+                    if replayItem != nil { vlcHolder.view.togglePause(); paused.toggle() }
+                    // v15 hotfix: select 只唤出 OSD 并重启独立隐藏计时，不再永久 pin（OSD 常驻根因）
+                    flashOSD()
+                }
+                .opacity(0.01).focused($focus, equals: "player")
+            }
+    }
+
+    var osdBottomBar: some View {
             HStack(spacing: 18) {
                 LogoView(logo: channel.logo, name: channel.name, w: 112, h: 64)
                 VStack(alignment: .leading, spacing: 6) {
@@ -752,6 +753,22 @@ lastFrameURL = channel.snapshotURL(bucket: Int(Date().timeIntervalSince1970 / 60
             .background(.black.opacity(0.38))
             .overlay(alignment: .top) { Rectangle().fill(.white.opacity(0.22)).frame(height: 1) }
             .padding(.bottom, 48)  // v23 不贴底，下方留白，第二行不被底边切
+    }
+
+    // MARK: OSD
+    var osd: some View {
+        VStack {
+            HStack {
+                Spacer()
+                Text(Date.now, format: .dateTime.hour().minute())
+                    .font(.title3.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(TVTheme.primary).padding(14)
+                    .background(.ultraThinMaterial.opacity(0.45))
+                    .background(.black.opacity(0.38))
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+            }.padding(36)
+            Spacer()
+            osdBottomBar
         }
     }
 
