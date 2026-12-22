@@ -27,6 +27,7 @@ final class CacheJanitor {
         NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification,
                                                object: nil, queue: .main) { _ in
             URLCache.shared.removeAllCachedResponses()
+            Task { @MainActor in FrameImageCache.shared.clear() }
         }
     }
     func start() {
@@ -54,6 +55,59 @@ final class CacheJanitor {
         for item in items {
             if let m = try? item.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
                m < cutoff { try? fm.removeItem(at: item) }
+        }
+    }
+}
+
+// 2.1.5 换台垫底图内存缓存：已解码图片同步上屏，杜绝 AsyncImage 现场拉图
+// 未到时回退纯黑约 1 秒（2.1.4 实机时黑时不黑根因）。
+// 上限 50 MB（按图片数据字节计）+ 最多 20 帧，超限 LRU 淘汰最旧；
+// 源面板/设置页可主动一键清理，内存警告自动清。
+@MainActor
+final class FrameImageCache: ObservableObject {
+    static let shared = FrameImageCache()
+    static let limitBytes = 50 << 20
+    static let maxFrames = 20
+    @Published private(set) var usageBytes = 0
+    private var images: [String: UIImage] = [:]
+    private var costs: [String: Int] = [:]
+    private var order: [String] = []  // 旧 -> 新
+    private var inflight: Set<String> = []
+    private init() {}
+    var usageText: String { "\(Int((Double(usageBytes) / 1048576.0).rounded())) / 50 MB" }
+    func image(for url: URL?) -> UIImage? {
+        guard let url, let img = images[url.absoluteString] else { return nil }
+        touch(url.absoluteString)
+        return img
+    }
+    func clear() {
+        images.removeAll(); costs.removeAll(); order.removeAll(); usageBytes = 0
+    }
+    private func touch(_ key: String) {
+        order.removeAll { $0 == key }; order.append(key)
+    }
+    private func store(_ img: UIImage, cost: Int, key: String) {
+        if let old = costs[key] { usageBytes -= old }
+        images[key] = img; costs[key] = cost; usageBytes += cost
+        touch(key)
+        while (usageBytes > Self.limitBytes || order.count > Self.maxFrames), let victim = order.first {
+            order.removeFirst(); images[victim] = nil
+            usageBytes -= costs[victim] ?? 0; costs[victim] = nil
+        }
+    }
+    // 预取并解码入缓存；已缓存则同步回调。completion 在主线程。
+    func prefetch(_ url: URL?, completion: ((UIImage) -> Void)? = nil) {
+        guard let url else { return }
+        let key = url.absoluteString
+        if let img = images[key] { touch(key); completion?(img); return }
+        guard !inflight.contains(key) else { return }
+        inflight.insert(key)
+        Task {
+            let data = try? await URLSession.shared.data(from: url).0
+            inflight.remove(key)
+            guard let data, let img = UIImage(data: data) else { return }
+            store(img, cost: data.count, key: key)
+            completion?(img)
         }
     }
 }

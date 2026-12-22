@@ -381,7 +381,8 @@ struct PlayerView: View {
     @State var guideChannel: Channel?
     @State var connecting = true
     @State var stallCount = 0
-    @State var lastFrameURL: URL?
+    @State var lastFrameImage: UIImage?  // 2.1.5 已解码垫底图,同步上屏永不回退纯黑
+    @ObservedObject var frameCache = FrameImageCache.shared
     @State var bufferingStreak = 0
     @State var stallRetryTask: Task<Void, Never>?
     @State var seekHintTask: Task<Void, Never>?
@@ -397,7 +398,6 @@ struct PlayerView: View {
     @AppStorage("aspectMode") var aspectModeRaw = AspectMode.original.rawValue
     @AppStorage("showInfoCard") var showInfoCard = true
     @AppStorage("blackOnZap") var blackOnZap = false
-    @AppStorage("showResolution") var showResolution = true
     @AppStorage("showSourceAddress") var showSourceAddress = false
     @AppStorage("autoNextChannel") var autoNextChannel = false
     @AppStorage("subtitleMode") var subtitleMode = "auto"
@@ -412,6 +412,24 @@ struct PlayerView: View {
         replayItem != nil ? "回看" : channel.sources[min(sourceIndex, channel.sources.count - 1)].label
     }
     var guideCh: Channel { guideChannel ?? channel }
+    // 垫底图：优先当前台已缓存截图（本分钟/上一分钟桶），否则保留上一台画面
+    var padImage: UIImage? {
+        let bucket = Int(Date().timeIntervalSince1970 / 60)
+        return frameCache.image(for: channel.snapshotURL(bucket: bucket))
+            ?? frameCache.image(for: channel.snapshotURL(bucket: bucket - 1))
+            ?? lastFrameImage
+    }
+    // 预取某台截图入内存缓存；到图且仍在该台时更新垫底图
+    func refreshPadImage(for ch: Channel) {
+        let bucket = Int(Date().timeIntervalSince1970 / 60)
+        if let img = frameCache.image(for: ch.snapshotURL(bucket: bucket))
+            ?? frameCache.image(for: ch.snapshotURL(bucket: bucket - 1)) {
+            lastFrameImage = img
+        }
+        frameCache.prefetch(ch.snapshotURL(bucket: bucket)) { img in
+            if channel.id == ch.id { lastFrameImage = img }
+        }
+    }
     // 1.2.5 面板对比度：弃语义色 .primary/.secondary（.card 按钮上渲染成黑字
     // 压半透底，亮画面下糊）。未聚焦白字+深底，聚焦时卡片变亮则反黑字，
     // 任何画面下都可读。
@@ -437,11 +455,11 @@ struct PlayerView: View {
             Color.black.ignoresSafeArea()
             VLCPlayerView(url: currentURL, viewRef: vlcHolder.view).ignoresSafeArea()
 
-            // v19 最后一帧遮黑：单播放器切台 stop 后黑屏，用上一台/当前台最新截图全屏垫底
-            if connecting && !blackOnZap, let frame = lastFrameURL {  // 2.1.4 旧画面垫底,不用新台预览图防突然跳变
-                AsyncImage(url: frame) { phase in
-                    if let img = phase.image { img.resizable().scaledToFill() } else { Color.black }
-                }.ignoresSafeArea().overlay(Color.black.opacity(0.12).ignoresSafeArea())
+            // 2.1.5 旧画面垫底：内存缓存已解码图同步上屏，永不回退纯黑；
+            // 无缓存图时不垫（仅冷启动首台），连接卡 1.25s 后兜底提示。
+            if connecting && !blackOnZap, let img = padImage {
+                Image(uiImage: img).resizable().scaledToFill()
+                    .ignoresSafeArea().overlay(Color.black.opacity(0.12).ignoresSafeArea())
             }
             // 2.0 zap 横幅（移植 Nuvio PlayerLiveZapBanner）：换台按键瞬间弹
             // 目标台，停留 3.5s 淡出；底部 OSD 保留给 select 唤出。
@@ -527,7 +545,7 @@ struct PlayerView: View {
             DispatchQueue.main.async {
                 guard url == currentURL else { return }
                 connecting = false; stallCount = 0; sameSourceRetried = false; bufferingStreak = 0
-                lastFrameURL = channel.snapshotURL(bucket: Int(Date().timeIntervalSince1970 / 60))
+                refreshPadImage(for: channel)  // 首帧后备好垫底图,下次换台同步上屏
                 if showZap { flashZap() }
             }
         }
@@ -535,6 +553,7 @@ struct PlayerView: View {
             DispatchQueue.main.async { guard url == currentURL else { return }; handleStall() }
         }
         sourceIndex = 0
+        refreshPadImage(for: channel)
         if vlcHolder.view.hasFirstFrame { connecting = false }
         focus = "player"; flashOSD(); preloadNeighbors()
     }
@@ -663,6 +682,7 @@ struct PlayerView: View {
     }
     func playLive(_ ch: Channel) {
         channel = ch; sourceIndex = 0; replayItem = nil; paused = false
+        refreshPadImage(for: ch)
         resetPlaybackState()
         panel = .none; focus = "player"; flashOSD()
     }
@@ -992,9 +1012,8 @@ struct PlayerView: View {
 
     // 2.0.6 换源版2：小字体横向胶囊，右键从右上角丝滑弹出，只显主要信息
     // 2.1.4 线路标清来源-清晰度:电信-HD/SD/4K、网络-HD/SD/8K,无#号
-    func sourceShortLabel(_ src: Source) -> String { src.shortLabel }
-    // 2.1.4 信息长条全宽70%透:台标+频道名+当前节目+分辨率+即将播放,无快切;右上当前时间
-    // CI type-check 超时拆分:子视图独立推断,布局/文案不变
+    // 2.1.5 信息长条(确认示意图1):全宽延伸两端、不贴底(底边距48)、高150、
+    // 70%透明;播放中后跟正在播放节目名,下面即将播放,分辨率不显示,无快切徽标
     var infoCard: some View {
         VStack(spacing: 0) {
             infoClockRow
@@ -1021,31 +1040,32 @@ struct PlayerView: View {
             infoProgramColumn
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, 64).padding(.vertical, 26)
+        .padding(.horizontal, 64)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(height: 150)
         .background(Color.black.opacity(0.30))  // 70% 透明
+        .padding(.bottom, 48)  // 不贴底
     }
     var infoProgramColumn: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 8) {
             infoTitleRow
             infoProgramRows
         }
     }
-    var infoTitleRow: some View {
-        HStack(spacing: 18) {
-            Text(channel.name).font(.title.bold()).foregroundStyle(.white).lineLimit(1)
-            if showResolution && !stats.isEmpty {
-                Text(stats).font(.callout.weight(.medium)).foregroundStyle(.white.opacity(0.8)).lineLimit(1)
-            }
+    var infoTitleText: String {
+        if let r = replayItem { return "\(channel.name)  回看 • \(r.program)" }
+        if let cur = store.currentProgram(for: channel) {
+            return "\(channel.name)  播放中 • 正在播放 • \(cur.program)"
         }
+        return "\(channel.name)  播放中"
+    }
+    var infoTitleRow: some View {
+        Text(infoTitleText).font(.title.bold()).foregroundStyle(.white).lineLimit(1)
     }
     @ViewBuilder var infoProgramRows: some View {
-        if let r = replayItem {
-            Text("回看  \(r.program)").font(.title3.weight(.semibold)).foregroundStyle(.white).lineLimit(1)
-        } else {
-            if let cur = store.currentProgram(for: channel) {
-                Text("正在播放  \(cur.program)").font(.title3.weight(.semibold)).foregroundStyle(.white).lineLimit(1)
-                if let prog = cur.progress { ProgressBar(value: prog, height: 4) }
+        if replayItem == nil {
+            if let cur = store.currentProgram(for: channel), let prog = cur.progress {
+                ProgressBar(value: prog, height: 4).frame(width: 900)
             }
             if let nxt = store.nextProgram(for: channel) {
                 Text("即将播放  \(nxt.program)  \(ReplayItem.fmt2.string(from: nxt.start ?? Date()))")
@@ -1054,8 +1074,9 @@ struct PlayerView: View {
         }
     }
 
-    // 2.1.4 右键小面板（仿 APTV 右侧玻璃面板）：线路卡竖排+关键信息+画面比例/增强
-    // CI PlayerView:1001 VStack type-check 超时拆分:header/线路/比例各自子视图,行为不变
+    // 2.1.5 右键源面板(确认示意图2):448x448正方形上移(上边距70)靠右弹出,
+    // 源每排2个编号区分(电信-HD①②…),比例四钮一排,画质/帧率增强并排,
+    // 垫底图缓存用量+主动清理;GOP快切逻辑保留不显徽标
     var sourcePanel: some View {
         VStack {
             HStack(spacing: 0) {
@@ -1064,66 +1085,99 @@ struct PlayerView: View {
             }
             Spacer()
         }
-        .padding(.horizontal, 36).padding(.top, 36).ignoresSafeArea()
+        .padding(.trailing, 64).padding(.top, 70).ignoresSafeArea()
         .transition(.opacity)
     }
     var sourcePanelCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 8) {
             sourcePanelHeader
-            sourceList
+            sourceGrid
             Divider()
             aspectRow
-            enhanceToggle("画质增强", "对比 · 饱和", $enhanceQuality)
-            enhanceToggle("帧率增强", "去隔行", $enhanceFrame)
+            enhanceRow
+            cacheRow
+            Text("超上限自动淘汰最旧 · 设置里也可一键清理")
+                .font(.system(size: 18)).foregroundStyle(.yellow.opacity(0.85)).lineLimit(1)
+            Spacer(minLength: 0)
         }
-        .padding(24).frame(width: 440, alignment: .leading)
+        .padding(20).frame(width: 448, height: 448, alignment: .topLeading)
         .background(.ultraThinMaterial.opacity(0.45)).background(.black.opacity(0.55))
         .clipShape(RoundedRectangle(cornerRadius: 24))
         .overlay(RoundedRectangle(cornerRadius: 24).strokeBorder(.white.opacity(0.18), lineWidth: 1))
         .shadow(color: .black.opacity(0.45), radius: 24, y: 10)
     }
-    @ViewBuilder var sourcePanelHeader: some View {
-        Text("备选线路").font(.title3.bold()).foregroundStyle(.white)
-        Text("\(channel.name) · \(stats.isEmpty ? "连接中" : stats)")
-            .font(.callout).foregroundStyle(.white.opacity(0.7)).lineLimit(1)
+    var sourcePanelHeader: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Text("备选线路").font(.system(size: 30, weight: .bold)).foregroundStyle(.white)
+            Spacer(minLength: 0)
+            Text("\(channel.name) · \(stats.isEmpty ? "连接中" : stats)")
+                .font(.system(size: 19)).foregroundStyle(.white.opacity(0.7)).lineLimit(1)
+        }
     }
-    var sourceList: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                ForEach(Array(channel.sources.enumerated()), id: \.offset) { i, src in
-                    sourceButton(i, src)
+    // 同名源编号:同 shortLabel 内按出现顺序 ①②③…
+    func sourceNumberedLabel(_ i: Int) -> String {
+        let label = channel.sources[i].shortLabel
+        let n = channel.sources[..<i].filter { $0.shortLabel == label }.count + 1
+        let circled = ["①","②","③","④","⑤","⑥","⑦","⑧","⑨","⑩"]
+        return label + " " + (n <= circled.count ? circled[n - 1] : "\(n)")
+    }
+    var sourceGrid: some View {
+        let rows = stride(from: 0, to: channel.sources.count, by: 2).map { $0 }
+        return ScrollView {
+            VStack(spacing: 8) {
+                ForEach(rows, id: \.self) { r in
+                    HStack(spacing: 8) {
+                        sourceButton(r)
+                        if r + 1 < channel.sources.count {
+                            sourceButton(r + 1)
+                        } else {
+                            Color.clear.frame(maxWidth: .infinity).frame(height: 42)
+                        }
+                    }
                 }
             }
-        }.frame(maxHeight: 430).focusSection()
+        }
+        .frame(height: min(CGFloat(rows.count) * 50 - 8, 142))
+        .focusSection()
     }
-    func sourceButton(_ i: Int, _ src: Source) -> some View {
+    func sourceButton(_ i: Int) -> some View {
         Button {
             sourceIndex = i; replayItem = nil; paused = false
             resetPlaybackState()
             withAnimation(.easeOut(duration: 0.2)) { panel = .none }
             focus = "player"; flashOSD()
         } label: {
-            sourceButtonLabel(i, src)
+            sourceButtonLabel(i)
         }.buttonStyle(RowButtonStyle()).focused($focus, equals: "src:\(i)")
     }
-    func sourceButtonLabel(_ i: Int, _ src: Source) -> some View {
-        HStack(spacing: 12) {
-            Text(sourceShortLabel(src))
-                .font(.title3.weight(.semibold)).foregroundStyle(rowFG("src:\(i)")).lineLimit(1)
-            Spacer()
+    func sourceButtonLabel(_ i: Int) -> some View {
+        HStack(spacing: 6) {
+            Text(sourceNumberedLabel(i))
+                .font(.system(size: 23, weight: .semibold))
+                .foregroundStyle(rowFG("src:\(i)")).lineLimit(1).minimumScaleFactor(0.8)
             if i == sourceIndex && replayItem == nil {
-                Image(systemName: "checkmark.circle.fill").foregroundStyle(TVTheme.accentBright)
+                Image(systemName: "checkmark").font(.system(size: 20, weight: .bold))
+                    .foregroundStyle(TVTheme.accentBright)
             }
+            Spacer(minLength: 0)
         }
-        .padding(.horizontal, 20).frame(height: 64)
+        .padding(.horizontal, 14).frame(maxWidth: .infinity).frame(height: 42)
         .background(rowGlass("src:\(i)"))
-        .clipShape(RoundedRectangle(cornerRadius: 14))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
     }
     var aspectRow: some View {
         HStack(spacing: 8) {
             ForEach(AspectMode.allCases, id: \.rawValue) { mode in
                 aspectButton(mode)
             }
+        }
+    }
+    func aspectShortLabel(_ mode: AspectMode) -> String {
+        switch mode {
+        case .original: return "原始"
+        case .stretch: return "拉伸"
+        case .cropFill: return "裁剪"
+        case .force169: return "16:9"
         }
     }
     func aspectButton(_ mode: AspectMode) -> some View {
@@ -1136,18 +1190,23 @@ struct PlayerView: View {
         }.buttonStyle(RowButtonStyle()).focused($focus, equals: "asp:\(mode.rawValue)")
     }
     func aspectButtonLabel(_ mode: AspectMode) -> some View {
-        Text(mode.label).font(.callout.weight(.semibold))
+        Text(aspectShortLabel(mode)).font(.system(size: 21, weight: .semibold))
             .foregroundStyle(aspectMode == mode ? Color.black : rowFG("asp:\(mode.rawValue)"))
             .lineLimit(1).minimumScaleFactor(0.7)
-            .frame(maxWidth: .infinity).frame(height: 50)
+            .frame(maxWidth: .infinity).frame(height: 42)
             .background {
                 if aspectMode == mode { Color.white.opacity(0.94) }
                 else { rowGlass("asp:\(mode.rawValue)") }
             }
             .clipShape(Capsule())
     }
-
-    func enhanceToggle(_ title: String, _ desc: String, _ binding: Binding<Bool>) -> some View {
+    var enhanceRow: some View {
+        HStack(spacing: 8) {
+            enhanceCompactButton("画质增强", $enhanceQuality)
+            enhanceCompactButton("帧率增强", $enhanceFrame)
+        }
+    }
+    func enhanceCompactButton(_ title: String, _ binding: Binding<Bool>) -> some View {
         Button {
             binding.wrappedValue.toggle()
             vlcHolder.view.enhanceQuality = enhanceQuality
@@ -1155,18 +1214,31 @@ struct PlayerView: View {
             resetPlaybackState()
             vlcHolder.view.forceReplay(currentURL)
         } label: {
-            HStack(spacing: 14) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title).font(.callout.weight(.semibold)).foregroundStyle(rowFG("tog:\(title)"))
-                    Text(desc).font(.callout.weight(.medium)).foregroundStyle(rowFG2("tog:\(title)"))
-                }
-                Spacer()
-                Text(binding.wrappedValue ? "开" : "关").font(.callout.weight(.semibold))
-                    .padding(.horizontal, 18).padding(.vertical, 6)
-                    .background(binding.wrappedValue ? TVTheme.accent : Color.white.opacity(0.25))
-                    .foregroundStyle(TVTheme.primary).clipShape(Capsule())
-            }.frame(maxWidth: .infinity).padding(.horizontal, 22).padding(.vertical, 10).background(rowBG("tog:\(title)")).clipShape(RoundedRectangle(cornerRadius: 14))
+            Text("\(title) · \(binding.wrappedValue ? "开" : "关")")
+                .font(.system(size: 21, weight: .semibold))
+                .foregroundStyle(rowFG("tog:\(title)")).lineLimit(1).minimumScaleFactor(0.8)
+                .frame(maxWidth: .infinity).frame(height: 42)
+                .background(rowBG("tog:\(title)"))
+                .clipShape(RoundedRectangle(cornerRadius: 12))
         }.buttonStyle(RowButtonStyle()).focused($focus, equals: "tog:\(title)")
+    }
+    var cacheRow: some View {
+        HStack(spacing: 10) {
+            Text("垫底图缓存 \(frameCache.usageText)")
+                .font(.system(size: 21, weight: .medium)).foregroundStyle(.white).lineLimit(1)
+            Spacer(minLength: 0)
+            Button {
+                frameCache.clear()
+                lastFrameImage = nil
+            } label: {
+                Text("清理").font(.system(size: 21, weight: .semibold)).foregroundStyle(.white)
+                    .padding(.horizontal, 20).frame(height: 36)
+                    .background(Color.red.opacity(0.85)).clipShape(Capsule())
+            }.buttonStyle(RowButtonStyle()).focused($focus, equals: "cache:clear")
+        }
+        .padding(.horizontal, 14).frame(height: 42)
+        .background(Color.black.opacity(0.42))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
     }
 
     var infoPanel: some View {
@@ -1200,6 +1272,10 @@ struct PlayerView: View {
         let urls = [all[(i + 1) % all.count], all[(i - 1 + all.count) % all.count]]
             .compactMap { $0.sources.first?.url }.filter { $0.absoluteString.contains(":8086/") }  // 只预热GOP，网络源预热无收益
         vlcHolder.view.preload(urls)
+        // 2.1.5 相邻台截图预取入垫底缓存,上下换台同步上屏不黑
+        let bucket = Int(Date().timeIntervalSince1970 / 60)
+        frameCache.prefetch(all[(i + 1) % all.count].snapshotURL(bucket: bucket))
+        frameCache.prefetch(all[(i - 1 + all.count) % all.count].snapshotURL(bucket: bucket))
     }
     // zap 横幅：顶部居中最大宽 680、圆角 24、黑45%+玻璃（Nuvio 数值）
     var zapBanner: some View {
@@ -1254,6 +1330,7 @@ struct PlayerView: View {
         guard let i = all.firstIndex(where: { $0.name == channel.name }), !all.isEmpty else { return }
         channel = all[(i + delta + all.count) % all.count]
         sourceIndex = 0; replayItem = nil; paused = false; osdPinned = false
+        refreshPadImage(for: channel)
         resetPlaybackState()
         flashZap()  // 按键瞬间反馈目标台，不等首帧/OSD
     }

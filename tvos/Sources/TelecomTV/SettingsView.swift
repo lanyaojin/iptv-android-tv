@@ -16,8 +16,7 @@ struct SettingsView: View {
     @AppStorage("subtitleMode") var subtitleMode = "auto"
     @AppStorage("showPreview") var showPreview = true
     @AppStorage("showGroupLabel") var showGroupLabel = true
-    @AppStorage("showResolution") var showResolution = true
-    @AppStorage("showDelay") var showDelay = true
+        @AppStorage("showDelay") var showDelay = true
     @AppStorage("previewAnim") var previewAnim = true
     @AppStorage("appLogo") var appLogo = true
     @AppStorage("autoEPG") var autoEPG = true
@@ -31,7 +30,7 @@ struct SettingsView: View {
     @State var pickerFocusTask: Task<Void, Never>?
 
     var version: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.1.4"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.1.5"
     }
     func rowFG(_ id: String) -> Color { Color(red: 0.13, green: 0.18, blue: 0.27) }
     func rowFG2(_ id: String) -> Color { Color(red: 0.13, green: 0.18, blue: 0.27).opacity(0.6) }
@@ -88,6 +87,10 @@ struct SettingsView: View {
             .padding(.top, 22).padding(.bottom, 2)
     }
 
+    // 2.1.5 缓存主动清理:垫底图内存缓存(上限50MB)+URL缓存一键清
+    func refreshCacheText() {
+        cacheText = "垫底图 " + FrameImageCache.shared.usageText
+    }
     func closeColumnPicker() {
         pickerFocusTask?.cancel(); pickerFocusTask = nil
         showColumnPicker = false
@@ -111,10 +114,7 @@ struct SettingsView: View {
             }
         }
         .onDisappear { pickerFocusTask?.cancel(); pickerFocusTask = nil }
-        .onAppear {
-            let mb = Double(URLCache.shared.currentDiskUsage) / 1048576.0
-            cacheText = String(format: "%.2f MB", mb)
-        }
+        .onAppear { refreshCacheText() }
     }
 
 
@@ -195,8 +195,9 @@ struct SettingsView: View {
                 infoRow("语言", "简体中文")
                 cycleRow("columns", "首屏列数", "\(min(6, max(3, gridColumns))) 列") { showColumnPicker = true }
                 cycleRow("cache", "缓存", cleared ? "已清理" : cacheText) {
+                    FrameImageCache.shared.clear()
                     URLCache.shared.removeAllCachedResponses()
-                    cleared = true; cacheText = "0 MB"
+                    cleared = true; cacheText = "垫底图 0 / 50 MB"
                 }
     }
 
@@ -224,7 +225,6 @@ struct SettingsView: View {
     @ViewBuilder var channelSection: some View {
                 sectionTitle("频道")
                 toggleRow("delay", "显示延迟", "节目进度条", $showDelay)
-                toggleRow("resolution", "显示分辨率和帧率", "信息卡显示分辨率", $showResolution)
                 toggleRow("preview", "显示预览图", "首页频道预览截图", $showPreview)
                 toggleRow("groupLabel", "显示分组", "卡片右下分组名", $showGroupLabel)
                 toggleRow("previewAnim", "预览图加载动画", "预览图淡入", $previewAnim)
