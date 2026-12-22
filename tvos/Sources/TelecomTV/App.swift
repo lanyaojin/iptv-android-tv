@@ -122,7 +122,8 @@ struct Source: Identifiable, Hashable {
     var quality: Int = 1  // 8K5/4K4/FHD3/HD2/普通1/SD0
     var kind: SourceKind = .normal
     var qualityText: String {
-        switch quality { case 5: return "8K"; case 4: return "4K"; case 2, 3: return "HD"; default: return "SD" }
+        // 2.1.5重出: 无标记(1)=普通,不冒充SD; 只有明确标清(0)才显示SD
+        switch quality { case 5: return "8K"; case 4: return "4K"; case 2, 3: return "HD"; case 0: return "SD"; default: return "普通" }
     }
     var shortLabel: String { (origin == .telecom ? "电信-" : "网络-") + qualityText }
 }
@@ -289,8 +290,15 @@ final class ChannelStore: ObservableObject {
         let variants = Dictionary(grouping: Self.parseChannels(m ?? "")) { ChannelGrouping.key($0.name) }
         for i in chans.indices {
             for v in variants[ChannelGrouping.key(chans[i].name)] ?? [] {
-                for s in v.sources where !chans[i].sources.contains(where: { $0.url == s.url }) {
-                    chans[i].sources.append(Source(label: Self.qualityLabel(name: v.name, group: v.group), url: s.url, origin: .telecom, quality: s.quality))
+                for s in v.sources {
+                    // 2.1.5重出: 同URL变体不丢弃,用变体清晰度升级已有源
+                    // (aptv主条目无标记=普通,iptv.m3u同URL的HD变体须把主条目升为HD,
+                    //  否则HD标签丢失、全标SD; GOP/直连随后继承升级后清晰度)
+                    if let j = chans[i].sources.firstIndex(where: { $0.url == s.url }) {
+                        chans[i].sources[j].quality = max(chans[i].sources[j].quality, s.quality)
+                    } else {
+                        chans[i].sources.append(Source(label: Self.qualityLabel(name: v.name, group: v.group), url: s.url, origin: .telecom, quality: s.quality))
+                    }
                 }
             }
             // 派生线路：GOP快切8086（上游8081转码，AAC+音量x3，画质音量与默认HD一致）/ 直连4022
@@ -317,8 +325,12 @@ final class ChannelStore: ObservableObject {
         for (i, c) in chans.enumerated() { byKey[ChannelGrouping.key(c.name)] = i }
         for c in Self.parseChannels(n ?? "") {
             if let i = byKey[ChannelGrouping.key(c.name)] {
-                for s in c.sources where !chans[i].sources.contains(where: { $0.url == s.url }) {
-                    chans[i].sources.append(Source(label: "1905-" + Self.qualityLabel(name: c.name, group: c.group), url: s.url, origin: .network, quality: s.quality))
+                for s in c.sources {
+                    if let j = chans[i].sources.firstIndex(where: { $0.url == s.url }) {
+                        chans[i].sources[j].quality = max(chans[i].sources[j].quality, s.quality)
+                    } else {
+                        chans[i].sources.append(Source(label: "1905-" + Self.qualityLabel(name: c.name, group: c.group), url: s.url, origin: .network, quality: s.quality))
+                    }
                 }
             } else if ChannelGrouping.quality(c.name) >= 4 && c.name.uppercased().contains("CCTV") {  // 2.0.6 仅CCTV超高清补入央视，湖南/浙江/LoveNature等不再混入
                 byKey[ChannelGrouping.key(c.name)] = chans.count
@@ -402,7 +414,7 @@ final class ChannelStore: ObservableObject {
     }
     static func qualityLabel(name: String, group: String) -> String {
         switch qualityScore(name: name, group: group) {
-        case 5: return "8K"; case 4: return "4K"; case 2, 3: return "HD"; default: return "SD"
+        case 5: return "8K"; case 4: return "4K"; case 2, 3: return "HD"; case 0: return "SD"; default: return "普通"
         }
     }
     static func parseChannels(_ text: String) -> [Channel] {

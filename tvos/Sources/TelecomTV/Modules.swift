@@ -18,6 +18,24 @@ enum ChannelGrouping {
             .replacingOccurrences(of: " ", with: "")
             .replacingOccurrences(of: "-", with: "")
             .replacingOccurrences(of: "_", with: "")
+        // 2.1.5重出 CCTV别名归一: 1905台名带描述后缀(CCTV3综艺/CCTV4中文国际/
+        // CCTV5+体育赛事/CCTV16奥林匹克/CCTV16 4K),剥后缀并入电信同名台成网络备源;
+        // CCTV4欧洲/CCTV4美洲是独立频道不剥,CCTV4K/CCTV8K超高清独立台不剥。
+        if s.hasPrefix("CCTV") {
+            let rest = String(s.dropFirst(4))
+            let descriptive = ["综合", "财经", "综艺", "中文国际", "体育赛事", "体育", "电影",
+                               "国防军事", "电视剧", "纪录", "科教", "戏曲", "社会与法", "新闻",
+                               "少儿", "音乐", "奥林匹克", "农业农村",
+                               "4K", "8K", "4K超高清", "8K超高清", "超高清"]
+            for n in stride(from: 17, through: 1, by: -1) {
+                for plus in ["+", ""] {
+                    let head = "\(n)\(plus)"
+                    if rest.hasPrefix(head), descriptive.contains(String(rest.dropFirst(head.count))) {
+                        return "CCTV" + head
+                    }
+                }
+            }
+        }
         let ultra = s.contains("8K") || s.contains("4K") || s.contains("超高清")
         for suf in ["超高清", "高清", "超清", "FHD", "HD", "频道"] {
             s = s.replacingOccurrences(of: suf, with: "")
