@@ -24,9 +24,12 @@ final class ContentProvider: TVTopShelfContentProvider {
 
     // 本地渲染静态海报 1920×720：深色底 + 红色播放三角（与 App 图标一致）
     // +「电信TV」大字 + 副标题，居中排布抗系统填充裁切。
+    // 2.2.0 海报改存 Application Support，避免被 CacheJanitor 每 15 分钟清临时目录
     static func posterURL() -> URL? {
-        let file = FileManager.default.temporaryDirectory
-            .appendingPathComponent("topshelf-poster-v201.jpg")
+        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+            .appendingPathComponent("TelecomTV", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let file = dir.appendingPathComponent("topshelf-poster-v201.jpg")
         if FileManager.default.fileExists(atPath: file.path) { return file }
         let canvas = CGSize(width: 1920, height: 720)
         let renderer = UIGraphicsImageRenderer(size: canvas)

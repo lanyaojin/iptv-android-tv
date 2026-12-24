@@ -136,7 +136,7 @@ struct Channel: Identifiable, Hashable {
     var sources: [Source]
     // 2.0.2 服务端 playable 字段：1905 补节目单的台无回看权，角标只对真可回看台显示
     var playable: Bool = true
-    var url: URL { sources.first!.url }
+    var url: URL? { sources.first?.url }  // 2.2.0 安全访问，空源不崩溃
     // 当前节目截图（PVE 8085 抓帧，缓存120秒），失败回退台标
     // 截图按分钟桶更新：只保留最新一帧，旧桶由 URLCache 上限(16MB内存/32MB磁盘)自动淘汰
     func snapshotURL(bucket: Int) -> URL? {
@@ -403,19 +403,12 @@ final class ChannelStore: ObservableObject {
         return String(decoding: d, as: UTF8.self)
     }
 
+    // 2.2.0 统一清晰度评分：委托 tvQuality() 单一实现，ChannelGrouping.quality 共用
     static func qualityScore(name: String, group: String) -> Int {
-        let t = (name + " " + group).uppercased()
-        if t.contains("8K") { return 5 }
-        if t.contains("4K") || t.contains("UHD") || t.contains("超高清") { return 4 }
-        if t.contains("FHD") { return 3 }
-        if t.contains("HD") || t.contains("高清") { return 2 }
-        if t.contains("SD") || t.contains("标清") || t.contains("普通") { return 0 }
-        return 1  // 无标记=普通，不冒充 HD
+        return tvQuality(for: name, group: group).rawValue
     }
     static func qualityLabel(name: String, group: String) -> String {
-        switch qualityScore(name: name, group: group) {
-        case 5: return "8K"; case 4: return "4K"; case 2, 3: return "HD"; case 0: return "SD"; default: return "普通"
-        }
+        return tvQuality(for: name, group: group).text
     }
     static func parseChannels(_ text: String) -> [Channel] {
         var result: [Channel] = []
@@ -436,6 +429,9 @@ final class ChannelStore: ObservableObject {
                     result.append(Channel(name: name, group: group.isEmpty ? "其他" : group,
                                           logo: logo, sources: [Source(label: label, url: url, quality: q)], playable: playable))
                 }
+                name = ""  // 2.2.0 重置状态
+            } else if !line.isEmpty && !line.hasPrefix("#") {
+                // 2.2.0 非 # 开头且非 URL 的行重置状态，防脏数据残留
                 name = ""
             }
         }
@@ -468,6 +464,9 @@ final class ChannelStore: ObservableObject {
 
 struct LogoView: View {
     let logo: String?; let name: String; var w: CGFloat = 110; var h: CGFloat = 62
+    // 2.2.0 台标图片缓存：已解码 UIImage 缓存，重复渲染（换台/重进面板）
+    // 不再重复网络拉取，消除 AsyncImage placeholder 闪烁。
+    static let logoCache = NSCache<NSString, UIImage>()
     static let palette: [[Color]] = [
         [Color(red: 0.20, green: 0.32, blue: 0.45), Color(red: 0.13, green: 0.22, blue: 0.32)],
         [Color(red: 0.38, green: 0.26, blue: 0.45), Color(red: 0.26, green: 0.17, blue: 0.32)],
@@ -486,8 +485,16 @@ struct LogoView: View {
             RoundedRectangle(cornerRadius: 12)
                 .strokeBorder(.white.opacity(0.28), lineWidth: 1.5)
             if let logo, let u = URL(string: logo) {
-                AsyncImage(url: u) { img in img.resizable().scaledToFit().padding(8) }
-                placeholder: { Text(name).font(.system(size: 25, weight: .semibold)).foregroundStyle(.white).lineLimit(1).minimumScaleFactor(0.45).padding(.horizontal, 6) }
+                if let cached = Self.logoCache.object(forKey: u.absoluteString as NSString) {
+                    Image(uiImage: cached).resizable().scaledToFit().padding(8)
+                } else {
+                    AsyncImage(url: u) { img in
+                        if let cg = img.image.cgImage { Self.logoCache.setObject(UIImage(cgImage: cg), forKey: u.absoluteString as NSString) }
+                        img.resizable().scaledToFit().padding(8)
+                    } placeholder: {
+                        Text(name).font(.system(size: 25, weight: .semibold)).foregroundStyle(.white).lineLimit(1).minimumScaleFactor(0.45).padding(.horizontal, 6)
+                    }
+                }
             } else {
                 Text(name).font(.system(size: 25, weight: .semibold)).foregroundStyle(.white).lineLimit(1).minimumScaleFactor(0.45).padding(.horizontal, 6)
             }
@@ -536,7 +543,8 @@ func shortGroup(_ g: String) -> String {
 struct ContentView: View {
     @StateObject var store = ChannelStore()
     @State var playing: Channel?
-    @State var selectedGroup: String?
+    // 2.2.0 分组记忆：上次选中的分组持久化，重启回上次分组而非首页
+    @AppStorage("lastGroup") var selectedGroup: String? = nil
     @FocusState var focusedGroup: String?
     @AppStorage("lastChannel") var lastChannel = ""
     @State var pendingChannel = ""
@@ -547,13 +555,15 @@ struct ContentView: View {
     // 2.1.2 APTV 式首页：顶部胶囊标签（最近播放/分组/收藏/配置/设置/搜索）
     @State var homePage = "channels"  // channels/config/settings/search
     @State var searchText = ""
+    // 2.2.0 搜索防抖：5600+ 频道逐键 filter 会卡顿/闪烁，0.3s 防抖后再 filter
+    @State var debouncedSearch = ""
+    @State var searchDebounceTask: Task<Void, Never>?
     @AppStorage("showPreview") var showPreview = true
     @AppStorage("showGroupLabel") var showGroupLabel = true
     @AppStorage("showDelay") var showDelay = true
     @AppStorage("previewAnim") var previewAnim = true
     @AppStorage("appLogo") var appLogo = true
     @AppStorage("gridColumns") var gridColumns = 5
-    @AppStorage("lightHome") var lightHome = false
     @AppStorage("recordProgress") var recordProgress = true
     @State var toastText = ""  // 按键瞬时提示（收藏/取消收藏），不常驻占底部
     // 2.0.7 打开直达上次频道：冷启动有上次频道时只显启动页等频道表，
@@ -837,17 +847,31 @@ struct ContentView: View {
         VStack(alignment: .leading, spacing: 20) {
             TextField("搜索频道或节目", text: $searchText)
                 .font(.title2).padding(.horizontal, 40)
+                .onChange(of: searchText) { _, _ in
+                    // 2.2.0 搜索防抖：0.3s 后才 filter，避免逐键全量扫描卡顿/闪烁
+                    searchDebounceTask?.cancel()
+                    searchDebounceTask = Task {
+                        try? await Task.sleep(nanoseconds: 300_000_000)
+                        if !Task.isCancelled { debouncedSearch = searchText }
+                    }
+                }
             ScrollView {
                 LazyVStack(spacing: 10) {
-                    ForEach(store.channels.filter {
-                        searchText.isEmpty || $0.name.contains(searchText)
-                        || (store.currentProgram(for: $0)?.program.contains(searchText) ?? false)
-                    }) { ch in
+                    ForEach(searchResults) { ch in
                         searchRow(ch)
                     }
                 }.padding(.horizontal, 40).padding(.bottom, 40)
             }
         }.padding(.top, 10)
+    }
+    // 2.2.0 P2：搜索结果提取为计算属性，基于防抖后的文本 filter，
+    // 避免 body 内每次重绘都全量扫描 5600+ 频道。
+    var searchResults: [Channel] {
+        guard !debouncedSearch.isEmpty else { return store.channels }
+        return store.channels.filter {
+            $0.name.contains(debouncedSearch)
+            || (store.currentProgram(for: $0)?.program.contains(debouncedSearch) ?? false)
+        }
     }
     var currentChannels: [Channel] {
         if selectedGroup == "收藏" {

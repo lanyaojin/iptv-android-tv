@@ -387,11 +387,13 @@ struct PlayerView: View {
     @State var stallRetryTask: Task<Void, Never>?
     @State var seekHintTask: Task<Void, Never>?
     @State var osdHideTask: Task<Void, Never>?
-    @State var showZap = false
-    @State var zapTask: Task<Void, Never>?
     @State var connectingSince = Date()
     @State var connectingTick = 0
     @State var sameSourceRetried = false
+    // 2.2.0 全部源失败标记：超限后不再只闪一行 stats（5s 后消失留黑屏），
+    // 改为常驻失败卡 + 重试入口，与备用源接管/退避重试衔接。
+    @State var allSourcesFailed = false
+    @StateObject var failover = SourceFailoverCoordinator()
     @StateObject var vlcHolder = VLCHolder()
     @AppStorage("enhanceQualityV2") var enhanceQuality = false  // 2.1.0 S2：adjust 默认关（破坏 VideoToolbox 零拷贝），换 key 使旧默认开失效，用户可手动开
     @AppStorage("enhanceFrame") var enhanceFrame = true
@@ -399,6 +401,7 @@ struct PlayerView: View {
     @AppStorage("showInfoCard") var showInfoCard = true
     @AppStorage("blackOnZap") var blackOnZap = false
     @AppStorage("showSourceAddress") var showSourceAddress = false
+    @AppStorage("showQualityBadge") var showQualityBadge = true  // 2.2.0 清晰度徽标开关
     @AppStorage("autoNextChannel") var autoNextChannel = false
     @AppStorage("subtitleMode") var subtitleMode = "auto"
     var aspectMode: AspectMode { AspectMode(rawValue: aspectModeRaw) ?? .original }
@@ -407,7 +410,11 @@ struct PlayerView: View {
 
     final class VLCHolder: ObservableObject { let view = VLCView() }
 
-    var currentURL: URL { replayItem?.url ?? channel.sources[min(sourceIndex, channel.sources.count - 1)].url }
+    var currentURL: URL {
+        if let r = replayItem { return r.url }
+        guard !channel.sources.isEmpty else { return URL(string: "http://localhost") ?? URL(string: "about:blank")! }
+        return channel.sources[min(sourceIndex, channel.sources.count - 1)].url
+    }
     var sourceLabel: String {
         replayItem != nil ? "回看" : channel.sources[min(sourceIndex, channel.sources.count - 1)].label
     }
@@ -468,6 +475,8 @@ struct PlayerView: View {
             // 首帧未到：连接提示而非纯黑屏。2.0 缓冲提示 1.25s 门槛
             // （借鉴 Nuvio 分级延迟上屏），短暂抖动不弹提示打扰观看。
             connectingCard
+            // 2.2.0 全部源失败常驻兜底卡（带重试入口），不再只闪一行文字后留黑屏
+            failureCard
 
             playerOverlays
         }
@@ -475,6 +484,11 @@ struct PlayerView: View {
         .onPlayPauseCommand { vlcHolder.view.togglePause(); paused.toggle(); flashOSD() }
         .onExitCommand { handleExit() }
         .onChange(of: focus) { _, f in handleGuideFocus(f) }
+        // 2.2.0 焦点恢复兜底：任何路径关闭面板（guide/sources/info）都回 player，
+        // 不再依赖各关闭点各自记得设 focus，避免焦点丢失到已消失的行。
+        .onChange(of: panel) { _, newPanel in
+            if newPanel == .none { focus = "player" }
+        }
         .task { await playerClock() }
         .onAppear { playerAppeared() }
         .onDisappear { playerDisappeared() }
@@ -545,8 +559,9 @@ struct PlayerView: View {
             DispatchQueue.main.async {
                 guard url == currentURL else { return }
                 connecting = false; stallCount = 0; sameSourceRetried = false; bufferingStreak = 0
+                failover.onSuccess()  // 首帧成功：清空 tried，恢复健康状态
+                allSourcesFailed = false  // 2.2.0 失败卡随首帧消失
                 refreshPadImage(for: channel)  // 首帧后备好垫底图,下次换台同步上屏
-                if showZap { flashZap() }
             }
         }
         vlcHolder.view.onStalled = { url in
@@ -564,6 +579,8 @@ struct PlayerView: View {
     }
     func channelChanged() {
         stallRetryTask?.cancel(); stallRetryTask = nil
+        failover.reset()  // 换台重置接管状态
+        applyVolume()  // 2.2.0 换台恢复该台记忆音量
         preloadNeighbors(); onChannelChange(channel)
     }
     func sceneChanged(_ phase: ScenePhase) {
@@ -598,44 +615,49 @@ struct PlayerView: View {
     }
     func handleStall() {
         stallCount += 1
-        // v15 hotfix: 重试上限 4 次（争议项定版），超限停重试防状态机紧循环闪退
+        // v15 hotfix: 重试上限，超限停重试防状态机紧循环闪退
         if stallCount > (replayItem == nil ? max(6, channel.sources.count * 2 + 2) : 5) {
+            failover.reset()
             if autoNextChannel && replayItem == nil { switchChannel(1); return }
             connecting = false; flashOSD()
             stats = "线路无响应，已停止自动重试"
+            allSourcesFailed = true  // 2.2.0 常驻失败卡，不再只闪一行文字后留黑屏
             return
         }
-        connecting = true; connectingSince = Date()  // 重播会移除旧 drawable，必须旧帧垫底防黑屏
-        // 2.0 同源先重试一次（借鉴 Nuvio）：组播瞬时抖动常见，
-        // 直接降级浪费 GOP 快切；重试仍败再走降级/备源。退避保留防打爆 PVE。
-        // 2.1.0 S3：8086 无首帧直接降级 8081（下方分支），不再先同源重试，
-        // 使降级实际耗时≈2.5s 而非重试一轮后约 5s。非 8086 源保留同源重试一次。
-        // 2.1.4:8081转码对无音频/长GOP地方台502,直连4022字节即达,跳过同源重试直达直连。
-        // 举一反三守优先级(电信高清>电信普通>网络高清>网络普通):仅当无电信HD/SD变体
-        // (黟县类单电信源)才直跳直连;有变体时按已排序sources依次降级,不跳过电信HD/SD。
-        let hasTelecomVariant = channel.sources.filter { $0.origin == .telecom && $0.kind == .normal }.count > 1
-        if replayItem == nil, !hasTelecomVariant, currentURL.absoluteString.contains(":8081/"),
-           let i = channel.sources.firstIndex(where: { $0.url.absoluteString.contains(":4022/") }) {
-            sameSourceRetried = false; sourceIndex = i; return
-        }
+        connecting = true; connectingSince = Date()
+        // 标记当前源为已试（APL-TV tried 集合：每源一次，用户选台重置）
+        failover.markTried(currentURL)
+        // 同源先重试一次（借鉴 Nuvio）：组播瞬时抖动常见，直接降级浪费 GOP 快切
         if replayItem == nil && !sameSourceRetried && !currentURL.absoluteString.contains(":8086/") {
             sameSourceRetried = true
             vlcHolder.view.forceReplay(currentURL)
             return
         }
+        // 回看：退避重载
         if replayItem != nil {
-            scheduleRetry(currentURL)  // 回看同样退避，防坏流紧循环重载
+            scheduleRetry(currentURL)
             return
         }
-        if currentURL.absoluteString.contains(":8086/"), !hasTelecomVariant,
-           let i = channel.sources.firstIndex(where: { $0.url.absoluteString.contains(":4022/") }) {
+        // 2.1.4 单电信源优化：8086 无首帧直接降级直连4022（跳过8081转码，
+        // 地方台转码502但直连字节即达）
+        let hasTelecomVariant = channel.sources.filter { $0.origin == .telecom && $0.kind == .normal }.count > 1
+        if !hasTelecomVariant, currentURL.absoluteString.contains(":8086/"),
+           let i = channel.sources.firstIndex(where: { $0.kind == .direct }) {
             sameSourceRetried = false; sourceIndex = i
-        } else if sourceIndex + 1 < channel.sources.count {
-            sameSourceRetried = false; sourceIndex += 1
-        } else {
-            sameSourceRetried = false; sourceIndex = 0
-            scheduleRetry(currentURL)
+            return
         }
+        // 2.2.0 接管器：按 rank 顺序挑下一个未试过的源（防横跳/防死循环）
+        if let nextIdx = failover.nextCandidate(from: channel.sources, currentIndex: sourceIndex) {
+            sameSourceRetried = false
+            sourceIndex = nextIdx
+            let src = channel.sources[nextIdx]
+            failover.notifySwitch(to: src.shortLabel)
+            return
+        }
+        // 全部试完：重置 tried 集合，退避后从头重试
+        sameSourceRetried = false; sourceIndex = 0
+        failover.reset()
+        scheduleRetry(currentURL)
     }
     func seek(_ s: Double) {
         vlcHolder.view.seek(s)
@@ -673,8 +695,27 @@ struct PlayerView: View {
     func resetPlaybackState() {
         stallRetryTask?.cancel(); stallRetryTask = nil
         stallCount = 0; sameSourceRetried = false; bufferingStreak = 0
+        allSourcesFailed = false  // 2.2.0 复位失败卡状态
         connecting = true; connectingSince = Date()
     }
+    // 2.2.0 每频道独立音量记忆：UserDefaults 持久化，换台自动恢复该台音量
+    var channelVolumeKey: String { "vol2.2:\(channel.name)" }
+    func storedVolume() -> Int {
+        let v = UserDefaults.standard.integer(forKey: channelVolumeKey)
+        return v > 0 ? v : 100  // 0 视为未设置，默认 100
+    }
+    func applyVolume() {
+        vlcHolder.view.player.audio.volume = storedVolume()
+        vlcHolder.view.player.audio.mute = false
+    }
+    func setVolume(_ delta: Int) {
+        var v = storedVolume() + delta
+        v = max(0, min(100, v))
+        UserDefaults.standard.set(v, forKey: channelVolumeKey)
+        applyVolume()
+        flashOSD()
+    }
+
     func openSourcesPanel() {
         withAnimation(.easeOut(duration: 0.22)) { panel = .sources }
         let i = min(sourceIndex, max(channel.sources.count - 1, 0))
@@ -682,8 +723,10 @@ struct PlayerView: View {
     }
     func playLive(_ ch: Channel) {
         channel = ch; sourceIndex = 0; replayItem = nil; paused = false
+        failover.reset()  // 用户选台重置接管状态
         refreshPadImage(for: ch)
         resetPlaybackState()
+        applyVolume()  // 2.2.0 恢复该台记忆音量
         panel = .none; focus = "player"; flashOSD()
     }
 
@@ -698,6 +741,10 @@ struct PlayerView: View {
                     if stallCount > 0 {
                         Text("线路无响应，正在自动切换备源…")
                             .font(.callout.weight(.medium)).foregroundStyle(TVTheme.secondary)
+                    }
+                    if let msg = failover.switchMessage {
+                        Text(msg)
+                            .font(.callout.weight(.medium)).foregroundStyle(TVTheme.accentBright)
                     }
                 }
                 .padding(40)
@@ -727,6 +774,40 @@ struct PlayerView: View {
                     }
                 }
             }
+    }
+
+    // 2.2.0 全部源失败兜底卡：源全挂或长时间无首帧时常驻提示 + 重试入口，
+    // 不再只闪一行 stats（5s 后消失留黑屏）。重试复用备用源接管 + 退避重试。
+    @ViewBuilder var failureCard: some View {
+        if allSourcesFailed && panel == .none {
+            VStack(spacing: 22) {
+                Image(systemName: "wifi.exclamationmark").font(.system(size: 64))
+                    .foregroundStyle(TVTheme.secondary)
+                Text("无法播放 \(channel.name)")
+                    .font(.title2.weight(.semibold)).foregroundStyle(TVTheme.primary)
+                Text("所有线路均无响应，已停止自动重试")
+                    .font(.callout).foregroundStyle(TVTheme.secondary)
+                Button("重试") { retryAllSources() }
+                    .buttonStyle(RowButtonStyle()).focused($focus, equals: "retry")
+                    .padding(.top, 4)
+            }
+            .padding(40)
+            .background(.thinMaterial.opacity(0.92))
+            .background(.black.opacity(0.62))
+            .clipShape(RoundedRectangle(cornerRadius: 24))
+            .overlay(RoundedRectangle(cornerRadius: 24).strokeBorder(.white.opacity(0.22), lineWidth: 1))
+        }
+    }
+
+    // 2.2.0 重试入口：复位接管/退避状态，从头重试全部源
+    func retryAllSources() {
+        allSourcesFailed = false
+        stallCount = 0; sameSourceRetried = false; bufferingStreak = 0
+        failover.reset()
+        sourceIndex = 0
+        resetPlaybackState()
+        vlcHolder.view.forceReplay(currentURL)
+        focus = "player"; flashOSD()
     }
 
     @ViewBuilder var playerOverlays: some View {
@@ -813,41 +894,47 @@ struct PlayerView: View {
     // MARK: 节目单三栏（分类 / 频道 / 节目）
     // 90% 透明保留；按钮内文字用 primary/secondary 语义色，焦点卡片变亮时自动反色可读
     // （v7 硬编码白色次要字在焦点白卡上会消失）。
+    // 2.2.0 P2：过滤去重结果缓存到 @State，避免 body 每次重绘全量扫描 5600+ 条
+    @State private var guideItemsCache: (items: [ReplayItem], liveID: String?) = ([], nil)
+    @State private var guideCacheKey = ""
     var guidePanel: some View {
         let g = guideGroup ?? channel.group
         let chans = store.groups.first(where: { $0.0 == g })?.1 ?? store.channels
-        // 2.0.7 子菜单协调（CCTV4K/5/5+ 实测）：节目单含 0 时长条目
-        // （13:11-13:11 宣传片等）与同起止重复条目，逐行占位使行距忽大忽小、
-        // 与频道列不对齐。过滤 <60 秒非直播条目并按起止+节目名去重，
-        // 三栏行高改固定值（分类64/频道96/节目52），不再 minHeight+padding 叠加漂移。
-        var seenItemKeys = Set<String>()
-        let allItems = store.sortedReplay(for: guideCh).filter { item in
-            if let a = item.start, let b = item.end, b.timeIntervalSince(a) < 60, !item.isLive { return false }
-            let k = "\(item.start?.timeIntervalSince1970 ?? 0)|\(item.end?.timeIntervalSince1970 ?? 0)|\(item.program)"
-            return seenItemKeys.insert(k).inserted
+        // 2.2.0 缓存键：频道名+回看条数变化才重算
+        let cacheKey = "\(guideCh.name)|\(store.replay.count)"
+        if cacheKey != guideCacheKey {
+            guideCacheKey = cacheKey
+            guideItemsCache = Self.filterGuideItems(store.sortedReplay(for: guideCh))
         }
-        // 1.2.6 节目单正序：旧版 reversed() 倒序，服务端补了未来1天后
-        // 明天节目顶最前全标未播。改正序并以直播节目为中心开窗：
-        // 前40条回看 + 直播中 + 后24条未播，打开即定位直播行。
-        let liveIdx = allItems.firstIndex(where: \.isLive)
-            ?? allItems.firstIndex(where: { !$0.isPast }) ?? max(allItems.count - 1, 0)
-        let items: [ReplayItem] = allItems.isEmpty ? [] :
-            Array(allItems[max(0, liveIdx - 40)..<min(allItems.count, liveIdx + 25)])
-        let liveID = allItems.indices.contains(liveIdx) ? allItems[liveIdx].id : nil
+        let items = guideItemsCache.items
+        let liveID = guideItemsCache.liveID
         return ZStack {
-            Color.clear.background(.ultraThinMaterial.opacity(0.10)).background(.black.opacity(0.08)).ignoresSafeArea()  // 2.0.3 恢复2.0.0玻璃透明（2.0.1压暗系误改，用户未要求），只保留贴边放大
+            Color.clear.background(.ultraThinMaterial.opacity(0.10)).background(.black.opacity(0.08)).ignoresSafeArea()
           HStack(spacing: 16) {
             guideCategoryColumn
             guideChannelColumn(g, chans)
             guideProgramColumn(items, liveID)
           }
-          // 1.2.6 排版修复：内容收进安全区（旧版 ignoresSafeArea 贴边溢出、
-          // 焦点框出界、右列贴边），背景单独全屏。
-          .padding(.horizontal, 16).padding(.vertical, 16)  // 2.0.1 边距约1/3贴边+整体放大（用户19:50定调）：弃安全区叠加（原有效边距约90+），显式24贴边且不裁切
+          .padding(.horizontal, 16).padding(.vertical, 16)
           .frame(maxWidth: .infinity, maxHeight: .infinity)
           .ignoresSafeArea()
-          .transaction { $0.animation = nil }  // 2.0.1 关隐式动画：滚动/焦点移动时行位移动画与直播字幕错位叠字
+          .transaction { $0.animation = nil }
         }
+    }
+    // 2.2.0 提取过滤去重逻辑为静态方法，便于缓存与单测
+    static func filterGuideItems(_ all: [ReplayItem]) -> (items: [ReplayItem], liveID: String?) {
+        var seenItemKeys = Set<String>()
+        let filtered = all.filter { item in
+            if let a = item.start, let b = item.end, b.timeIntervalSince(a) < 60, !item.isLive { return false }
+            let k = "\(item.start?.timeIntervalSince1970 ?? 0)|\(item.end?.timeIntervalSince1970 ?? 0)|\(item.program)"
+            return seenItemKeys.insert(k).inserted
+        }
+        let liveIdx = filtered.firstIndex(where: \.isLive)
+            ?? filtered.firstIndex(where: { !$0.isPast }) ?? max(filtered.count - 1, 0)
+        let items: [ReplayItem] = filtered.isEmpty ? [] :
+            Array(filtered[max(0, liveIdx - 40)..<min(filtered.count, liveIdx + 25)])
+        let liveID = filtered.indices.contains(liveIdx) ? filtered[liveIdx].id : nil
+        return (items, liveID)
     }
 
     // CI type-check 拆分:三栏各自子视图,布局/焦点不变
@@ -1060,16 +1147,63 @@ struct PlayerView: View {
         return "\(channel.name)"
     }
     var infoTitleRow: some View {
-        Text(infoTitleText).font(.title.bold()).foregroundStyle(.white).lineLimit(1)
+        HStack(spacing: 10) {
+            Text(infoTitleText).font(.title.bold()).foregroundStyle(.white).lineLimit(1)
+            // 2.2.0 清晰度徽标：取当前生效源的标称清晰度，受设置开关控制
+            if showQualityBadge && replayItem == nil, !channel.sources.isEmpty {
+                let idx = min(sourceIndex, channel.sources.count - 1)
+                let q = tvQuality(for: channel.sources[idx].label, group: channel.group)
+                QualityBadge(quality: q)
+            }
+        }
     }
+    // 2.2.0 信息长条节目进度：对齐 APL-TV 四要素
+    // [频道名+徽标] / 当前节目 / [开始—自适应进度条—结束—剩余分钟] / 即将播放
+    // TimelineView(by:1) 每秒刷新进度，解决 stats 不变时进度冻结
     @ViewBuilder var infoProgramRows: some View {
         if replayItem == nil {
-            if let cur = store.currentProgram(for: channel), let prog = cur.progress {
-                ProgressBar(value: prog, height: 4).frame(width: 900)
+            if let cur = store.currentProgram(for: channel) {
+                InfoProgressView(item: cur)
             }
             if let nxt = store.nextProgram(for: channel) {
                 Text("即将播放  \(nxt.program)  \(ReplayItem.fmt2.string(from: nxt.start ?? Date()))")
                     .font(.callout).foregroundStyle(.white.opacity(0.75)).lineLimit(1)
+            }
+        }
+    }
+
+    // 2.2.0 信息长条节目进度子视图：每秒刷新，起止时间+自适应进度条+剩余分钟
+    struct InfoProgressView: View {
+        let item: ReplayItem
+        var body: some View {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 12) {
+                    if let a = item.start, let b = item.end {
+                        Text(ReplayItem.fmt2.string(from: a))
+                            .font(.system(size: 19, weight: .medium).monospacedDigit())
+                            .foregroundStyle(.white.opacity(0.7))
+                        Text("—")
+                            .foregroundStyle(.white.opacity(0.4))
+                        Text(ReplayItem.fmt2.string(from: b))
+                            .font(.system(size: 19, weight: .medium).monospacedDigit())
+                            .foregroundStyle(.white.opacity(0.7))
+                        Spacer(minLength: 0)
+                        // 剩余时间
+                        TimelineView(.periodic(from: .now, by: 1)) { ctx in
+                            let remaining = max(0, b.timeIntervalSince(ctx.date))
+                            let mins = Int(remaining / 60)
+                            Text(mins > 0 ? "剩余 \(mins) 分钟" : "即将结束")
+                                .font(.system(size: 19, weight: .medium))
+                                .foregroundStyle(.white.opacity(0.6))
+                        }
+                    }
+                }
+                // 自适应进度条（不再固定 900pt）
+                TimelineView(.periodic(from: .now, by: 1)) { _ in
+                    if let prog = item.progress {
+                        ProgressBar(value: prog, height: 4)
+                    }
+                }
             }
         }
     }
@@ -1144,6 +1278,7 @@ struct PlayerView: View {
     func sourceButton(_ i: Int) -> some View {
         Button {
             sourceIndex = i; replayItem = nil; paused = false
+            failover.reset()  // 手动选源重置接管状态
             resetPlaybackState()
             withAnimation(.easeOut(duration: 0.2)) { panel = .none }
             focus = "player"; flashOSD()
@@ -1255,6 +1390,16 @@ struct PlayerView: View {
                 infoRow("回看", "\(store.replay(for: channel).count) 条")
                 infoRow("画质增强", enhanceQuality ? "开（对比/饱和）" : "关")
                 infoRow("帧率增强", enhanceFrame ? "开（去隔行）" : "关")
+                // 2.2.0 每频道音量记忆：信息面板内 +/- 调节，UserDefaults 持久化
+                HStack(alignment: .top, spacing: 18) {
+                    Text("音量").font(.title3.weight(.medium)).foregroundStyle(TVTheme.secondary)
+                        .frame(width: 130, alignment: .leading)
+                    Text("\(storedVolume())").font(.title3.weight(.semibold)).foregroundStyle(TVTheme.primary)
+                        .frame(width: 56, alignment: .center)
+                    Button("-") { setVolume(-5) }.buttonStyle(RowButtonStyle()).focused($focus, equals: "vol-")
+                    Button("+") { setVolume(5) }.buttonStyle(RowButtonStyle()).focused($focus, equals: "vol+")
+                    Spacer()
+                }.padding(.horizontal,18).padding(.vertical,10).background(Color.black.opacity(0.45)).clipShape(RoundedRectangle(cornerRadius: 14))
             }
         }
     }
@@ -1278,61 +1423,20 @@ struct PlayerView: View {
         frameCache.prefetch(all[(i + 1) % all.count].snapshotURL(bucket: bucket))
         frameCache.prefetch(all[(i - 1 + all.count) % all.count].snapshotURL(bucket: bucket))
     }
-    // zap 横幅：顶部居中最大宽 680、圆角 24、黑45%+玻璃（Nuvio 数值）
-    var zapBanner: some View {
-        VStack {
-            zapBannerCard
-            Spacer()
-        }.padding(.top, 44)
-        .transition(.opacity)
-    }
-    var zapBannerCard: some View {
-            HStack(spacing: 18) {
-                LogoView(logo: channel.logo, name: channel.name, w: 96, h: 64)
-                VStack(alignment: .leading, spacing: 5) {
-                    HStack(spacing: 14) {
-                        Text(channel.name).font(.system(size: 30, weight: .bold))
-                            .foregroundStyle(TVTheme.primary).lineLimit(1)
-                        if LibraryStore.shared.isFavorite(channel.name) {
-                            Image(systemName: "star.fill").foregroundStyle(.yellow)
-                        }
-                    }
-                    if let cur = store.currentProgram(for: channel) {
-                        Text("\(cur.program)  \(cur.timeRange)")
-                            .font(.system(size: 22, weight: .medium))
-                            .foregroundStyle(TVTheme.secondary).lineLimit(1)
-                        if let p = cur.progress { ProgressBar(value: p).frame(width: 340) }
-                    }
-                    if let nxt = store.nextProgram(for: channel) {
-                        Text("接下来 \(nxt.program) \(ReplayItem.fmt2.string(from: nxt.start ?? Date()))")
-                            .font(.system(size: 19)).foregroundStyle(TVTheme.tertiary).lineLimit(1)
-                    }
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(24).frame(maxWidth: 680)
-            .background(.ultraThinMaterial.opacity(0.55))
-            .background(.black.opacity(0.45))
-            .clipShape(RoundedRectangle(cornerRadius: TVTheme.Radius.hud))
-            .overlay(RoundedRectangle(cornerRadius: TVTheme.Radius.hud)
-                .strokeBorder(.white.opacity(0.20), lineWidth: 1))
-    }
+    // 2.2.0 P2：移除死代码 zapBanner/zapBannerCard（从未在 body 中渲染），
+    // flashZap 简化为只唤出 OSD
     func flashZap() {
         flashOSD()
-        withAnimation(.easeOut(duration: 0.18)) { showZap = true }
-        zapTask?.cancel()
-        zapTask = Task {
-            try? await Task.sleep(nanoseconds: 3_500_000_000)
-            if !Task.isCancelled { withAnimation(.easeOut(duration: 0.25)) { showZap = false } }
-        }
     }
     func switchChannel(_ delta: Int) {
         let all = store.channels
         guard let i = all.firstIndex(where: { $0.name == channel.name }), !all.isEmpty else { return }
         channel = all[(i + delta + all.count) % all.count]
         sourceIndex = 0; replayItem = nil; paused = false; osdPinned = false
+        failover.reset()  // 换台重置接管状态
         refreshPadImage(for: channel)
         resetPlaybackState()
+        applyVolume()  // 2.2.0 换台恢复该台记忆音量
         flashZap()  // 按键瞬间反馈目标台，不等首帧/OSD
     }
 }

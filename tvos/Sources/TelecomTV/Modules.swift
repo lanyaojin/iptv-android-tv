@@ -43,15 +43,9 @@ enum ChannelGrouping {
         if ultra && !s.contains("K") { s += "ULTRA" }
         return s
     }
-    // 质量分：8K=5/4K超高清=4/FHD=3/HD高清=2/无标记=1/SD标清=0
+    // 2.2.0 统一清晰度评分：委托 tvQuality() 单一实现，与 ChannelStore.qualityScore 共用
     static func quality(_ name: String) -> Int {
-        let s = name.uppercased()
-        if s.contains("8K") { return 5 }
-        if s.contains("4K") || s.contains("超高清") { return 4 }
-        if s.contains("FHD") { return 3 }
-        if s.contains("HD") || s.contains("高清") { return 2 }
-        if s.contains("SD") || s.contains("标清") { return 0 }
-        return 1
+        return tvQuality(for: name, group: "").rawValue
     }
 }
 
@@ -94,36 +88,6 @@ struct GuideRefreshPolicy {
         nextRefresh = Date().addingTimeInterval(m * 60)
     }
     var due: Bool { Date() >= nextRefresh }
-}
-
-// MARK: - 设置注册表（Nuvio 设置索引缩小版：声明式条目+关键词搜索）
-struct SettingItem: Identifiable {
-    let id: String
-    let title: String
-    let desc: String
-    let keywords: String
-}
-enum SettingsRegistry {
-    static let items: [SettingItem] = [
-        .init(id: "enhanceQuality", title: "画质增强", desc: "对比 · 饱和", keywords: "画质 对比 饱和 亮度"),
-        .init(id: "enhanceFrame", title: "帧率增强", desc: "去隔行", keywords: "帧率 去隔行 隔行 流畅"),
-        .init(id: "net1905", title: "1905 源地址", desc: "扫码或手动修改", keywords: "1905 地址 源 扫码 网络"),
-    ]
-    static func search(_ q: String) -> [SettingItem] {
-        q.isEmpty ? items : items.filter { $0.title.contains(q) || $0.keywords.contains(q) }
-    }
-}
-
-// MARK: - 二维码生成（扫码填表加源：手机扫码打开 TV 上的填表页）
-enum QRCode {
-    static func image(_ text: String) -> Image? {
-        let f = CIFilter.qrCodeGenerator()
-        f.message = Data(text.utf8)
-        f.correctionLevel = "M"
-        guard let out = f.outputImage?.transformed(by: CGAffineTransform(scaleX: 12, y: 12)),
-              let cg = CIContext().createCGImage(out, from: out.extent) else { return nil }
-        return Image(decorative: cg, scale: 1)
-    }
 }
 
 // 节目进度（0...1），无时间信息返回 nil

@@ -21,8 +21,8 @@ struct SettingsView: View {
     @AppStorage("appLogo") var appLogo = true
     @AppStorage("autoEPG") var autoEPG = true
     @AppStorage("showSourceAddress") var showSourceAddress = false
+    @AppStorage("showQualityBadge") var showQualityBadge = true  // 2.2.0 清晰度徽标开关
     @AppStorage("gridColumns") var gridColumns = 5
-    @AppStorage("lightHome") var lightHome = false
     @State var cacheText = ""
     @State var cleared = false
     @State var refreshed = false
@@ -30,7 +30,7 @@ struct SettingsView: View {
     @State var pickerFocusTask: Task<Void, Never>?
 
     var version: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.1.5"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.2.0"
     }
     func rowFG(_ id: String) -> Color { Color(red: 0.13, green: 0.18, blue: 0.27) }
     func rowFG2(_ id: String) -> Color { Color(red: 0.13, green: 0.18, blue: 0.27).opacity(0.6) }
@@ -229,6 +229,7 @@ struct SettingsView: View {
                 toggleRow("groupLabel", "显示分组", "卡片右下分组名", $showGroupLabel)
                 toggleRow("previewAnim", "预览图加载动画", "预览图淡入", $previewAnim)
                 toggleRow("appLogo", "App 台标", "卡片显示台标", $appLogo)
+                toggleRow("qualityBadge", "清晰度徽标", "信息长条频道名旁显示清晰度", $showQualityBadge)
     }
 
     @ViewBuilder var guideSection: some View {
