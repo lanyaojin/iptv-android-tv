@@ -64,6 +64,13 @@ final class VLCView: UIView {
         // 去重守卫保证同格式换台零 criteria 写入（借鉴 Nuvio 策略）。
     }
     var onStalled: ((URL) -> Void)?
+    // 2.2.1 音量记忆修复：期望音量存 VLCView，每次 play() 新建 player 后
+    // 立即应用到新 player（旧写法设在旧 player 上，切台即失效）。
+    var desiredVolume: Int = 100
+    func applyDesiredVolume() {
+        singlePlayer.audio.volume = desiredVolume
+        singlePlayer.audio.mute = desiredVolume == 0
+    }
     var enhanceQuality = false
     var enhanceFrame = false
     override init(frame: CGRect) {
@@ -233,6 +240,7 @@ final class VLCView: UIView {
         resetVideoGeometry()
         videoView.frame = bounds
         singlePlayer.media = media(url)
+        applyDesiredVolume()  // 2.2.1 新 player 创建后应用记忆音量（含首次进入）
         singlePlayer.play()
         startSwitchTimer(url, gen: gen)
     }
@@ -416,7 +424,9 @@ struct PlayerView: View {
         return channel.sources[min(sourceIndex, channel.sources.count - 1)].url
     }
     var sourceLabel: String {
-        replayItem != nil ? "回看" : channel.sources[min(sourceIndex, channel.sources.count - 1)].label
+        if replayItem != nil { return "回看" }
+        guard !channel.sources.isEmpty else { return "无源" }  // 2.2.1 空源防护
+        return channel.sources[min(sourceIndex, channel.sources.count - 1)].label
     }
     var guideCh: Channel { guideChannel ?? channel }
     // 垫底图：优先当前台已缓存截图（本分钟/上一分钟桶），否则保留上一台画面
@@ -488,11 +498,15 @@ struct PlayerView: View {
         // 不再依赖各关闭点各自记得设 focus，避免焦点丢失到已消失的行。
         .onChange(of: panel) { _, newPanel in
             if newPanel == .none { focus = "player" }
+            if newPanel == .guide { refreshGuideCache() }
         }
         .task { await playerClock() }
         .onAppear { playerAppeared() }
         .onDisappear { playerDisappeared() }
         .onChange(of: sourceIndex) { _, _ in sameSourceRetried = false }
+        // 2.2.1 节目单缓存改事件驱动刷新，body 只读（禁止绘制期改 @State）
+        .onChange(of: guideCh.name) { _, _ in refreshGuideCache() }
+        .onChange(of: store.replay.count) { _, _ in refreshGuideCache() }
         .onChange(of: channel.id) { _, _ in channelChanged() }
         .onChange(of: scenePhase) { _, phase in sceneChanged(phase) }
     }
@@ -568,6 +582,7 @@ struct PlayerView: View {
             DispatchQueue.main.async { guard url == currentURL else { return }; handleStall() }
         }
         sourceIndex = 0
+        applyVolume()  // 2.2.1 首次进入应用该台记忆音量
         refreshPadImage(for: channel)
         if vlcHolder.view.hasFirstFrame { connecting = false }
         focus = "player"; flashOSD(); preloadNeighbors()
@@ -616,12 +631,15 @@ struct PlayerView: View {
     func handleStall() {
         stallCount += 1
         // v15 hotfix: 重试上限，超限停重试防状态机紧循环闪退
-        if stallCount > (replayItem == nil ? max(6, channel.sources.count * 2 + 2) : 5) {
+        // 2.2.1 兜底门槛降低：单源台第4轮即出卡，不再等7轮
+        if stallCount > (replayItem == nil ? max(3, min(6, channel.sources.count + 2)) : 3) {
             failover.reset()
             if autoNextChannel && replayItem == nil { switchChannel(1); return }
             connecting = false; flashOSD()
             stats = "线路无响应，已停止自动重试"
             allSourcesFailed = true  // 2.2.0 常驻失败卡，不再只闪一行文字后留黑屏
+            // 2.2.1 重试按钮获焦：卡出现后焦点落到重试，遥控器可直接点
+            if panel == .none { DispatchQueue.main.async { focus = "retry" } }
             return
         }
         connecting = true; connectingSince = Date()
@@ -701,12 +719,15 @@ struct PlayerView: View {
     // 2.2.0 每频道独立音量记忆：UserDefaults 持久化，换台自动恢复该台音量
     var channelVolumeKey: String { "vol2.2:\(channel.name)" }
     func storedVolume() -> Int {
-        let v = UserDefaults.standard.integer(forKey: channelVolumeKey)
-        return v > 0 ? v : 100  // 0 视为未设置，默认 100
+        // 2.2.1 用 object(forKey:) 区分未设置与存了0，音量0可静音不跳回100
+        guard UserDefaults.standard.object(forKey: channelVolumeKey) != nil else { return 100 }
+        return max(0, min(100, UserDefaults.standard.integer(forKey: channelVolumeKey)))
     }
     func applyVolume() {
-        vlcHolder.view.player.audio.volume = storedVolume()
-        vlcHolder.view.player.audio.mute = false
+        // 2.2.1 写入 VLCView 期望音量：当前 player 立即生效，
+        // 之后每次 play() 新建 player 也自动应用（切台/首次进入都覆盖）
+        vlcHolder.view.desiredVolume = storedVolume()
+        vlcHolder.view.applyDesiredVolume()
     }
     func setVolume(_ delta: Int) {
         var v = storedVolume() + delta
@@ -719,7 +740,9 @@ struct PlayerView: View {
     func openSourcesPanel() {
         withAnimation(.easeOut(duration: 0.22)) { panel = .sources }
         let i = min(sourceIndex, max(channel.sources.count - 1, 0))
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { focus = "src:\(i)" }
+        // 2.2.1 当前源是派生源（面板不列）时焦点落到第一个真源，防焦点丢失
+        let target = trueSourceIndices.contains(i) ? i : (trueSourceIndices.first ?? i)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { focus = "src:\(target)" }
     }
     func playLive(_ ch: Channel) {
         channel = ch; sourceIndex = 0; replayItem = nil; paused = false
@@ -897,15 +920,17 @@ struct PlayerView: View {
     // 2.2.0 P2：过滤去重结果缓存到 @State，避免 body 每次重绘全量扫描 5600+ 条
     @State private var guideItemsCache: (items: [ReplayItem], liveID: String?) = ([], nil)
     @State private var guideCacheKey = ""
+    // 2.2.1 缓存刷新只在事件回调里做（onChange 面板/频道/回看条数），
+    // guidePanel body 只读缓存，禁止绘制期改 @State。
+    func refreshGuideCache() {
+        let cacheKey = "\(guideCh.name)|\(store.replay.count)"
+        guard cacheKey != guideCacheKey else { return }
+        guideCacheKey = cacheKey
+        guideItemsCache = Self.filterGuideItems(store.sortedReplay(for: guideCh))
+    }
     var guidePanel: some View {
         let g = guideGroup ?? channel.group
         let chans = store.groups.first(where: { $0.0 == g })?.1 ?? store.channels
-        // 2.2.0 缓存键：频道名+回看条数变化才重算
-        let cacheKey = "\(guideCh.name)|\(store.replay.count)"
-        if cacheKey != guideCacheKey {
-            guideCacheKey = cacheKey
-            guideItemsCache = Self.filterGuideItems(store.sortedReplay(for: guideCh))
-        }
         let items = guideItemsCache.items
         let liveID = guideItemsCache.liveID
         return ZStack {

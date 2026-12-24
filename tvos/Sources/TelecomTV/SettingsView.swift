@@ -30,7 +30,7 @@ struct SettingsView: View {
     @State var pickerFocusTask: Task<Void, Never>?
 
     var version: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.2.0"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.2.1"
     }
     func rowFG(_ id: String) -> Color { Color(red: 0.13, green: 0.18, blue: 0.27) }
     func rowFG2(_ id: String) -> Color { Color(red: 0.13, green: 0.18, blue: 0.27).opacity(0.6) }

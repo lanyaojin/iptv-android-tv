@@ -466,7 +466,13 @@ struct LogoView: View {
     let logo: String?; let name: String; var w: CGFloat = 110; var h: CGFloat = 62
     // 2.2.0 台标图片缓存：已解码 UIImage 缓存，重复渲染（换台/重进面板）
     // 不再重复网络拉取，消除 AsyncImage placeholder 闪烁。
-    static let logoCache = NSCache<NSString, UIImage>()
+    // 2.2.1 台标缓存设上限：200张/32MB，防5600+频道解码图无限堆积
+    static let logoCache: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.countLimit = 200
+        c.totalCostLimit = 32 * 1024 * 1024
+        return c
+    }()
     static let palette: [[Color]] = [
         [Color(red: 0.20, green: 0.32, blue: 0.45), Color(red: 0.13, green: 0.22, blue: 0.32)],
         [Color(red: 0.38, green: 0.26, blue: 0.45), Color(red: 0.26, green: 0.17, blue: 0.32)],
@@ -489,7 +495,7 @@ struct LogoView: View {
                     Image(uiImage: cached).resizable().scaledToFit().padding(8)
                 } else {
                     AsyncImage(url: u) { img in
-                        if let cg = img.image.cgImage { Self.logoCache.setObject(UIImage(cgImage: cg), forKey: u.absoluteString as NSString) }
+                        if let cg = img.image.cgImage { Self.logoCache.setObject(UIImage(cgImage: cg), forKey: u.absoluteString as NSString, cost: cg.width * cg.height * 4) }
                         img.resizable().scaledToFit().padding(8)
                     } placeholder: {
                         Text(name).font(.system(size: 25, weight: .semibold)).foregroundStyle(.white).lineLimit(1).minimumScaleFactor(0.45).padding(.horizontal, 6)
