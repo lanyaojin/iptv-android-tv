@@ -1043,8 +1043,8 @@ struct PlayerView: View {
         .padding(.horizontal, 64)
         .frame(maxWidth: .infinity, alignment: .leading)
         .frame(height: 150)
-        .background(Color.black.opacity(0.30))  // 70% 透明
-        .padding(.bottom, 48)  // 不贴底
+        .background(Color.black.opacity(0.50))  // 2.1.6 50%透明
+        .padding(.bottom, 88)  // 2.1.6上提不贴底
     }
     var infoProgramColumn: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -1055,9 +1055,9 @@ struct PlayerView: View {
     var infoTitleText: String {
         if let r = replayItem { return "\(channel.name)  回看 • \(r.program)" }
         if let cur = store.currentProgram(for: channel) {
-            return "\(channel.name)  播放中 • 正在播放 • \(cur.program)"
+            return "\(channel.name)  正在播放 • \(cur.program)"
         }
-        return "\(channel.name)  播放中"
+        return "\(channel.name)"
     }
     var infoTitleRow: some View {
         Text(infoTitleText).font(.title.bold()).foregroundStyle(.white).lineLimit(1)
@@ -1096,8 +1096,8 @@ struct PlayerView: View {
             aspectRow
             enhanceRow
             cacheRow
-            Text("超上限自动淘汰最旧 · 设置里也可一键清理")
-                .font(.system(size: 18)).foregroundStyle(.yellow.opacity(0.85)).lineLimit(1)
+            Text("超上限自动淘汰最旧")
+                .font(.system(size: 18)).foregroundStyle(.white.opacity(0.6)).lineLimit(1)
         }
         // 高度随内容收缩,无下空白;四边内边距等宽20
         .padding(20).frame(width: 448, alignment: .topLeading)
@@ -1115,21 +1115,22 @@ struct PlayerView: View {
         }
     }
     // 同名源编号:同 shortLabel 内按出现顺序 ①②③…
+    var trueSourceIndices: [Int] { channel.sources.indices.filter { channel.sources[$0].kind == .normal } }
     func sourceNumberedLabel(_ i: Int) -> String {
         let label = channel.sources[i].shortLabel
-        let n = channel.sources[..<i].filter { $0.shortLabel == label }.count + 1
+        let n = trueSourceIndices.filter { $0 < i && channel.sources[$0].shortLabel == label }.count + 1
         let circled = ["①","②","③","④","⑤","⑥","⑦","⑧","⑨","⑩"]
         return label + " " + (n <= circled.count ? circled[n - 1] : "\(n)")
     }
     var sourceGrid: some View {
-        let rows = stride(from: 0, to: channel.sources.count, by: 2).map { $0 }
+        let idx = trueSourceIndices; let rows = stride(from: 0, to: idx.count, by: 2).map { $0 }
         return ScrollView {
             VStack(spacing: 8) {
                 ForEach(rows, id: \.self) { r in
                     HStack(spacing: 8) {
-                        sourceButton(r)
-                        if r + 1 < channel.sources.count {
-                            sourceButton(r + 1)
+                        sourceButton(idx[r])
+                        if r + 1 < idx.count {
+                            sourceButton(idx[r + 1])
                         } else {
                             Color.clear.frame(maxWidth: .infinity).frame(height: 42)
                         }
