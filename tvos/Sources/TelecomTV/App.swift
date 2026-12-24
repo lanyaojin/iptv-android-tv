@@ -495,8 +495,11 @@ struct LogoView: View {
                     Image(uiImage: cached).resizable().scaledToFit().padding(8)
                 } else {
                     AsyncImage(url: u) { img in
-                        if let cg = img.image.cgImage { Self.logoCache.setObject(UIImage(cgImage: cg), forKey: u.absoluteString as NSString, cost: cg.width * cg.height * 4) }
+                        // 2.2.1 缓存写入放 onAppear：ViewBuilder 闭包内不写副作用语句（编译错误根因）
                         img.resizable().scaledToFit().padding(8)
+                            .onAppear {
+                                if let cg = img.image.cgImage { Self.logoCache.setObject(UIImage(cgImage: cg), forKey: u.absoluteString as NSString, cost: cg.width * cg.height * 4) }
+                            }
                     } placeholder: {
                         Text(name).font(.system(size: 25, weight: .semibold)).foregroundStyle(.white).lineLimit(1).minimumScaleFactor(0.45).padding(.horizontal, 6)
                     }
