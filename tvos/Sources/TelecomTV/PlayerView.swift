@@ -68,7 +68,7 @@ final class VLCView: UIView {
     // 立即应用到新 player（旧写法设在旧 player 上，切台即失效）。
     var desiredVolume: Int = 100
     func applyDesiredVolume() {
-        singlePlayer.audio.volume = desiredVolume
+        singlePlayer.audio.volume = Int32(desiredVolume)
         singlePlayer.audio.mute = desiredVolume == 0
     }
     var enhanceQuality = false
