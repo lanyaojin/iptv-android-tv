@@ -495,13 +495,16 @@ struct LogoView: View {
                     Image(uiImage: cached).resizable().scaledToFit().padding(8)
                 } else {
                     AsyncImage(url: u) { img in
-                        // 2.2.1 缓存写入放 onAppear：ViewBuilder 闭包内不写副作用语句（编译错误根因）
                         img.resizable().scaledToFit().padding(8)
-                            .onAppear {
-                                if let cg = img.image.cgImage { Self.logoCache.setObject(UIImage(cgImage: cg), forKey: u.absoluteString as NSString, cost: cg.width * cg.height * 4) }
-                            }
                     } placeholder: {
                         Text(name).font(.system(size: 25, weight: .semibold)).foregroundStyle(.white).lineLimit(1).minimumScaleFactor(0.45).padding(.horizontal, 6)
+                    }
+                    .task {
+                        if Self.logoCache.object(forKey: u.absoluteString as NSString) == nil,
+                           let (data, _) = try? await URLSession.shared.data(from: u),
+                           let ui = UIImage(data: data) {
+                            Self.logoCache.setObject(ui, forKey: u.absoluteString as NSString, cost: data.count)
+                        }
                     }
                 }
             } else {
@@ -553,7 +556,7 @@ struct ContentView: View {
     @StateObject var store = ChannelStore()
     @State var playing: Channel?
     // 2.2.0 分组记忆：上次选中的分组持久化，重启回上次分组而非首页
-    @AppStorage("lastGroup") var selectedGroup: String? = nil
+    @AppStorage("lastGroup") var selectedGroup = ""
     @FocusState var focusedGroup: String?
     @AppStorage("lastChannel") var lastChannel = ""
     @State var pendingChannel = ""
@@ -768,7 +771,7 @@ struct ContentView: View {
     @ViewBuilder func topItem(_ id: String, icon: String, label: String, action: @escaping () -> Void) -> some View {
         let selected = (id == "config" || id == "settings" || id == "search")
             ? homePage == id
-            : (homePage == "channels" && (selectedGroup ?? store.groups.first?.0) == id)
+            : (homePage == "channels" && (selectedGroup.isEmpty ? store.groups.first?.0 : selectedGroup) == id)
         Button(action: action) {
             HStack(spacing: 8) {
                 Image(systemName: icon).font(.system(size: 22, weight: .medium))
@@ -890,7 +893,7 @@ struct ContentView: View {
         if selectedGroup == "最近播放" || selectedGroup == "最近" {
             return library.recents.compactMap { n in store.channels.first { $0.name == n } }
         }
-        let g = selectedGroup ?? store.groups.first?.0
+        let g = selectedGroup.isEmpty ? store.groups.first?.0 : selectedGroup
         return store.groups.first(where: { $0.0 == g })?.1 ?? store.channels
     }
 }
